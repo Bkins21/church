@@ -205,10 +205,7 @@ export default function Teachings({
   const [isDownloading, setIsDownloading] = useState<{ [id: string]: boolean }>({});
 
   // Admin and Upload states
-  const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
-  const [passcode, setPasscode] = useState('');
-  const [passcodeError, setPasscodeError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
 
   // Upload Form states
@@ -304,8 +301,6 @@ export default function Teachings({
       setAudioUrl(publicUrlData.publicUrl);
       setUploadedStoragePath(filePath);
       setUploadProgress(100);
-
-      console.log('Audio uploaded successfully to Teachings bucket:', publicUrlData.publicUrl);
     } catch (error: any) {
       console.error('Audio storage upload failed:', error);
       alert(`Audio upload failed: ${error.message}`);
@@ -323,17 +318,6 @@ export default function Teachings({
     const file = e.target.files?.[0];
     if (file) {
       triggerFileProcess(file);
-    }
-  };
-
-  const handleAuthAdmin = () => {
-    if (passcode.toLowerCase() === 'admin') {
-      if (onToggleAdmin) onToggleAdmin(true);
-      setPasscode('');
-      setPasscodeError('');
-      setIsAdminLoginModalOpen(false);
-    } else {
-      setPasscodeError('Invalid passcode. Hint: Use "admin"');
     }
   };
 
@@ -636,6 +620,7 @@ export default function Teachings({
     audio.addEventListener('ended', handleEnded);
 
     return () => {
+      audio.pause();
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('durationchange', handleDurationChange);
       audio.removeEventListener('ended', handleEnded);
@@ -1228,73 +1213,6 @@ export default function Teachings({
             </div>
           </aside>
         </div>
-
-        {/* Admin Passcode Modal */}
-        <AnimatePresence>
-          {isAdminLoginModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md" id="teachings-admin-modal-overlay">
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="relative w-full max-w-sm bg-[#0d0d0d] border border-[#262626] rounded-3xl overflow-hidden shadow-2xl p-6 sm:p-8"
-                id="admin-login-modal-container"
-              >
-                {/* Close Button */}
-                <button
-                  onClick={() => {
-                    setIsAdminLoginModalOpen(false);
-                    setPasscode('');
-                    setPasscodeError('');
-                  }}
-                  className="absolute top-5 right-5 text-[#737373] hover:text-[#E5E5E5] p-1.5 bg-black/50 rounded-full transition-colors cursor-pointer"
-                  id="btn-close-admin-login"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-
-                <div className="text-center mb-6">
-                  <div className="w-12 h-12 bg-[#fca311]/10 rounded-full flex items-center justify-center mx-auto mb-3 border border-[#fca311]/30 text-[#fca311]">
-                    <Lock className="h-5 w-5" />
-                  </div>
-                  <h3 className="font-display font-bold text-lg text-[#E5E5E5]">Administrator Access</h3>
-                  <p className="text-xs text-[#737373] mt-1">Unlock audio uploader permission controls</p>
-                </div>
-
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-[10px] uppercase font-mono tracking-wider text-[#A3A3A3] mb-1.5">Administrative Passcode</label>
-                    <input
-                      type="password"
-                      placeholder="Enter passcode (Hint: 'admin')"
-                      value={passcode}
-                      onChange={(e) => {
-                        setPasscode(e.target.value);
-                        setPasscodeError('');
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleAuthAdmin();
-                      }}
-                      className="w-full bg-[#050505] border border-[#262626] focus:border-[#fca311] rounded-xl py-2.5 px-3 text-xs text-[#E5E5E5] placeholder-[#555555] focus:outline-none"
-                      id="input-teachings-passcode"
-                    />
-                    {passcodeError && (
-                      <p className="text-[10px] text-amber-500 font-mono mt-1.5">{passcodeError}</p>
-                    )}
-                  </div>
-
-                  <button
-                    onClick={handleAuthAdmin}
-                    className="w-full py-3 bg-[#fca311] hover:bg-[#e5920a] text-[#000000] text-xs font-bold uppercase tracking-wider rounded-xl transition-all shadow-md cursor-pointer"
-                    id="btn-teachings-submit-auth"
-                  >
-                    Verify Privileges
-                  </button>
-                </div>
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>
 
         {/* Upload Sermon Audio Modal */}
         <AnimatePresence>

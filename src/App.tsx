@@ -18,14 +18,50 @@ import { motion, AnimatePresence } from 'motion/react';
 
 import CrosswordMedia from './components/CrosswordMedia';
 import AdminLogin from './components/AdminLogin';
+import Gallery from './components/Gallery';
+import NotFound from './components/NotFound';
+import LegalNotice from './components/LegalNotice';
 import { supabase, isSupabaseConfigured } from './supabase';
+
+const parsePathToTab = (pathname: string): string => {
+  const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  if (normalized === '/crosswordmedia') return 'crosswordmedia';
+  if (normalized === '/admin') return 'admin';
+  if (normalized === '/about' || normalized === '/who-we-are') return 'about';
+  if (normalized === '/ministries') return 'ministries';
+  if (normalized === '/meetings' || normalized === '/conferences') return 'meetings';
+  if (normalized === '/teachings' || normalized === '/sermons') return 'teachings';
+  if (normalized === '/songs' || normalized === '/music' || normalized === '/crossworship') return 'songs';
+  if (normalized === '/publications' || normalized === '/bulletins') return 'publications';
+  if (normalized === '/branches') return 'branches';
+  if (normalized === '/cells') return 'cells';
+  if (normalized === '/gallery' || normalized === '/photos') return 'gallery';
+  if (normalized === '/privacy') return 'privacy';
+  if (normalized === '/terms') return 'terms';
+  if (normalized === '/') return 'home';
+  return 'not-found';
+};
+
+const pathToUrlMap: Record<string, string> = {
+  home: '/',
+  about: '/about',
+  ministries: '/ministries',
+  meetings: '/meetings',
+  teachings: '/teachings',
+  songs: '/songs',
+  publications: '/publications',
+  branches: '/branches',
+  cells: '/cells',
+  gallery: '/gallery',
+  privacy: '/privacy',
+  terms: '/terms',
+  crosswordmedia: '/crosswordmedia',
+  admin: '/admin',
+};
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() => {
-    const path = window.location.pathname;
-    if (path === '/crosswordmedia') return 'crosswordmedia';
-    if (path === '/admin') return 'admin';
-    return 'home';
+    return parsePathToTab(window.location.pathname);
   });
   const [prefilledReg, setPrefilledReg] = useState<{ firstName: string; surname: string; email: string; eventId: string } | null>(null);
 
@@ -132,28 +168,20 @@ export default function App() {
     };
   }, []);
 
-  // Listen to popstate and initial URL path for our hidden admin routes (/crosswordmedia, /admin)
+  // Listen to popstate and initial URL path for all routes
   useEffect(() => {
     const handlePath = () => {
-      if (window.location.pathname === '/crosswordmedia') {
-        setActiveTab('crosswordmedia');
-      } else if (window.location.pathname === '/admin') {
-        setActiveTab('admin');
-      }
+      setActiveTab(parsePathToTab(window.location.pathname));
     };
-    handlePath();
     window.addEventListener('popstate', handlePath);
     return () => window.removeEventListener('popstate', handlePath);
   }, []);
 
   const handleTabChange = (tab: string) => {
     setActiveTab(tab);
-    if (tab === 'crosswordmedia') {
-      window.history.pushState(null, '', '/crosswordmedia');
-    } else if (tab === 'admin') {
-      window.history.pushState(null, '', '/admin');
-    } else {
-      window.history.pushState(null, '', '/');
+    const targetUrl = pathToUrlMap[tab] || '/';
+    if (window.location.pathname !== targetUrl) {
+      window.history.pushState(null, '', targetUrl);
     }
   };
 
@@ -184,7 +212,6 @@ export default function App() {
             created_at: new Date().toISOString()
           }]);
         if (error) throw error;
-        console.log('Sermon uploaded to Supabase successfully');
       }
     } catch (err) {
       console.error('Failed to save teaching to Supabase', err);
@@ -203,7 +230,6 @@ export default function App() {
           .delete()
           .eq('id', id);
         if (error) throw error;
-        console.log('Sermon deleted from Supabase successfully');
       }
     } catch (err) {
       console.error('Failed to delete teaching from Supabase', err);
@@ -477,13 +503,36 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'gallery' && (
+              <Gallery />
+            )}
 
+            {activeTab === 'privacy' && (
+              <LegalNotice
+                type="privacy"
+                onBack={() => handleTabChange('home')}
+              />
+            )}
+
+            {activeTab === 'terms' && (
+              <LegalNotice
+                type="terms"
+                onBack={() => handleTabChange('home')}
+              />
+            )}
+
+            {activeTab === 'not-found' && (
+              <NotFound
+                onNavigateHome={() => handleTabChange('home')}
+                onNavigateTab={handleTabChange}
+              />
+            )}
           </motion.div>
         </AnimatePresence>
       </main>
 
       {/* Footer Details */}
-      <Footer activeTab={activeTab} />
+      <Footer activeTab={activeTab} onNavigate={handleTabChange} />
 
       {/* Floating Back to Top Button */}
       <AnimatePresence>

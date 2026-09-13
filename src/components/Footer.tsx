@@ -2,9 +2,10 @@ import { MapPin, Phone, Mail, ArrowUp, Instagram } from 'lucide-react';
 
 interface FooterProps {
   activeTab?: string;
+  onNavigate?: (tab: string) => void;
 }
 
-export default function Footer({ activeTab = 'home' }: FooterProps) {
+export default function Footer({ activeTab = 'home', onNavigate }: FooterProps) {
   // Universal Home Footer Palette & Design across all pages
   const footerBg = 'bg-[#141416]';
   const footerBorder = 'border-[#2A2724]';
@@ -121,13 +122,33 @@ export default function Footer({ activeTab = 'home' }: FooterProps) {
             <ArrowUp className="h-3.5 w-3.5 group-hover:-translate-y-0.5 transition-transform duration-300" style={{ color: btnIconColor }} />
           </button>
 
-          {/* 
-          <div className="flex gap-4">
-            <span className={`cursor-pointer transition-colors ${linkHoverClass}`}>Terms of Service</span>
-            <span className={`cursor-pointer transition-colors ${linkHoverClass}`}>Privacy Policy</span>
-            <span className={`cursor-pointer transition-colors ${linkHoverClass}`}>Doctrinal Statement</span>
-          </div> 
-          */}
+          <div className="flex items-center gap-4 text-xs">
+            {onNavigate ? (
+              <>
+                <button
+                  onClick={() => onNavigate('terms')}
+                  className={`cursor-pointer transition-colors ${linkHoverClass}`}
+                  id="footer-terms-btn"
+                >
+                  Terms of Service
+                </button>
+                <span className="text-[#383A3F]">·</span>
+                <button
+                  onClick={() => onNavigate('privacy')}
+                  className={`cursor-pointer transition-colors ${linkHoverClass}`}
+                  id="footer-privacy-btn"
+                >
+                  Privacy Policy
+                </button>
+              </>
+            ) : (
+              <>
+                <span>Terms of Service</span>
+                <span className="text-[#383A3F]">·</span>
+                <span>Privacy Policy</span>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Designer Credit Row */}

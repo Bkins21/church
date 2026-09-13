@@ -53,3 +53,19 @@
     -webkit-font-smoothing: antialiased;
   }
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  nav, footer, #main-nav, #footer-section, #floating-back-to-top, .no-print {
+    display: none !important;
+  }
+  #ticket-details-panel {
+    box-shadow: none !important;
+    border: 1px solid #d5c9b8 !important;
+    margin: 0 auto !important;
+    max-width: 100% !important;
+  }
+}
