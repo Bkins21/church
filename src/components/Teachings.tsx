@@ -3,7 +3,9 @@ import { Search, Play, Pause, Download, Volume2, Music, Clock, User, Disc, Check
 import { Teaching } from '../types';
 import { teachingsCatalog } from '../data';
 import { motion, AnimatePresence } from 'motion/react';
-import { supabase } from '../supabase';
+import { collection, getDocs } from 'firebase/firestore';
+import { supabase, isSupabaseConfigured } from '../supabase';
+import { db } from '../firebase';
 
 // Helper function to format detected duration: M:S for <1 hr, H:M:S for >=1 hr
 export function formatDetectedDuration(totalSeconds: number): string {
@@ -129,10 +131,46 @@ export default function Teachings({
     ? cloudTeachings 
     : (teachingsList && teachingsList.length > 0 ? teachingsList : teachingsCatalog);
 
-  // Fetch teachings directly from Supabase teachings table
+  // Fetch teachings from Supabase, falling back cleanly to Firestore and localStorage
   const fetchCloudTeachings = async () => {
-    if (!supabase) {
-      setIsLoading(false);
+    if (!isSupabaseConfigured || !supabase) {
+      try {
+        setIsLoading(true);
+        const snapshot = await getDocs(collection(db, 'teachings'));
+        if (!snapshot.empty) {
+          const mapped: Teaching[] = snapshot.docs.map((docSnap) => {
+            const t: any = docSnap.data();
+            return {
+              id: t.id || docSnap.id,
+              title: t.title || '',
+              series: t.series || t.category || 'Sunday Sermon',
+              preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+              date: t.date || '',
+              duration: t.duration || '45:00',
+              description: t.description || 'No description provided.',
+              audioUrl: t.audioUrl || t.audio_url || '',
+              coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop',
+              downloadCount: t.downloadCount || t.download_count || 0,
+              size: t.size || '18.5 MB'
+            };
+          });
+          setCloudTeachings(mapped);
+          setCurrentTrack(prev => prev ?? mapped[0] ?? null);
+          return;
+        }
+        const cached = localStorage.getItem('gec_teachings_catalog');
+        if (cached) {
+          const parsed = JSON.parse(cached) as Teaching[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setCloudTeachings(parsed);
+            setCurrentTrack(prev => prev ?? parsed[0] ?? null);
+          }
+        }
+      } catch (err) {
+        console.warn('Firestore teachings read notice:', err);
+      } finally {
+        setIsLoading(false);
+      }
       return;
     }
     try {

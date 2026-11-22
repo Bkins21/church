@@ -21,7 +21,9 @@ import AdminLogin from './components/AdminLogin';
 import Gallery from './components/Gallery';
 import NotFound from './components/NotFound';
 import LegalNotice from './components/LegalNotice';
+import { collection, doc, getDocs, setDoc } from 'firebase/firestore';
 import { supabase, isSupabaseConfigured } from './supabase';
+import { db, handleFirestoreError, OperationType } from './firebase';
 
 const parsePathToTab = (pathname: string): string => {
   const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
@@ -125,12 +127,12 @@ export default function App() {
     let active = true;
     const loadTeachings = async () => {
       try {
-        if (supabase) {
+        if (isSupabaseConfigured && supabase) {
           const { data, error } = await supabase
             .from('teachings')
             .select('*')
             .order('created_at', { ascending: false });
-          
+
           if (!error && data && active) {
             const mapped: Teaching[] = data.map((t: any) => ({
               id: t.id,
@@ -149,8 +151,50 @@ export default function App() {
             return;
           }
         }
+
+        // Firestore fallback when Supabase is not configured
+        try {
+          const snapshot = await getDocs(collection(db, 'teachings'));
+          if (active && !snapshot.empty) {
+            const mapped: Teaching[] = snapshot.docs.map((docSnap) => {
+              const t: any = docSnap.data();
+              return {
+                id: t.id || docSnap.id,
+                title: t.title || '',
+                preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+                series: t.series || t.category || 'Sermon',
+                duration: t.duration || '45 mins',
+                date: t.date || '',
+                description: t.description || 'No description provided.',
+                audioUrl: t.audioUrl || t.audio_url || '',
+                coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop',
+                downloadCount: t.downloadCount || t.download_count || 0,
+                size: t.size || '18.5 MB'
+              };
+            });
+            setTeachings(mapped);
+            return;
+          }
+        } catch (fsErr) {
+          console.warn('Firestore teachings read fallback notice:', fsErr);
+        }
+
+        // Local cache / static catalog fallback
+        if (active) {
+          try {
+            const cached = localStorage.getItem('gec_teachings_catalog');
+            if (cached) {
+              const parsed = JSON.parse(cached);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                setTeachings(parsed);
+                return;
+              }
+            }
+          } catch {}
+          setTeachings(teachingsCatalog);
+        }
       } catch (err) {
-        console.error('Failed to load teachings from Supabase:', err);
+        console.error('Failed to load teachings:', err);
       }
     };
 
@@ -197,7 +241,7 @@ export default function App() {
     localStorage.setItem('gec_teachings_catalog', JSON.stringify(updated));
 
     try {
-      if (supabase) {
+      if (isSupabaseConfigured && supabase) {
         const { error } = await supabase
           .from('teachings')
           .insert([{
@@ -224,7 +268,7 @@ export default function App() {
     localStorage.setItem('gec_teachings_catalog', JSON.stringify(updated));
 
     try {
-      if (supabase) {
+      if (isSupabaseConfigured && supabase) {
         const { error } = await supabase
           .from('teachings')
           .delete()
@@ -258,45 +302,70 @@ export default function App() {
 
   // Add handlers
   const handleRegisterSuccess = async (registration: Registration) => {
-    if (!supabase) {
-      throw new Error('Supabase client is not initialized. Please verify backend connection.');
-    }
-
     const firstName = registration.firstName || registration.userName.split(' ')[0] || '';
     const surname = registration.surname || registration.userName.split(' ').slice(1).join(' ') || '';
 
-    // Insert into meeting_registrations table (single source of truth for Edifice registrations)
-    const { error: meetingRegError } = await supabase
-      .from("meeting_registrations")
-      .insert({
-        first_name: firstName,
-        surname: surname,
-        email: registration.userEmail,
-        phone_number: registration.userPhone || '',
-        address: registration.address || '',
-        nearest_branch: registration.userBranch || '',
-        age: registration.ageRange || '',
-        expecations_prayer_request: registration.expectations || '',
-        gender: registration.gender || '',
-        how_you_heard: registration.howHeard || '',
-        meeting_date: registration.eventDate || ''
-      });
+    if (isSupabaseConfigured && supabase) {
+      // Insert into meeting_registrations table (single source of truth for Edifice registrations)
+      const { error: meetingRegError } = await supabase
+        .from("meeting_registrations")
+        .insert({
+          first_name: firstName,
+          surname: surname,
+          email: registration.userEmail,
+          phone_number: registration.userPhone || '',
+          address: registration.address || '',
+          nearest_branch: registration.userBranch || '',
+          age: registration.ageRange || '',
+          expecations_prayer_request: registration.expectations || '',
+          gender: registration.gender || '',
+          how_you_heard: registration.howHeard || '',
+          meeting_date: registration.eventDate || ''
+        });
 
-    if (meetingRegError) {
-      console.error('Failed to save to meeting_registrations in Supabase:', meetingRegError);
-      throw new Error(meetingRegError.message || 'Could not write registration record to Supabase.');
+      if (meetingRegError) {
+        console.error('Failed to save to meeting_registrations in Supabase:', meetingRegError);
+        throw new Error(meetingRegError.message || 'Could not write registration record to Supabase.');
+      }
+    } else {
+      // Persist to Firestore registrations collection matching firebase-blueprint.json & firestore.rules
+      const regId = (registration.id || `reg-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+      const path = 'registrations';
+      const firestorePayload = {
+        id: regId,
+        eventId: String(registration.eventId || '').slice(0, 128),
+        eventTitle: String(registration.eventTitle || '').slice(0, 256),
+        eventDate: String(registration.eventDate || '').slice(0, 128),
+        eventLocation: String(registration.eventLocation || '').slice(0, 256),
+        userName: String(registration.userName || '').slice(0, 256),
+        userEmail: String(registration.userEmail || '').slice(0, 256),
+        userPhone: String(registration.userPhone || '').slice(0, 128),
+        userBranch: String(registration.userBranch || '').slice(0, 256),
+        ticketCode: String(registration.ticketCode || '').slice(0, 128),
+        registrationDate: String(registration.registrationDate || '').slice(0, 128),
+        mode: registration.mode === 'virtual' ? 'virtual' : 'physical',
+      };
+      try {
+        await setDoc(doc(db, path, regId), firestorePayload);
+      } catch (fsErr) {
+        handleFirestoreError(fsErr, OperationType.CREATE, path);
+      }
     }
 
-    // Only update local view state when Supabase write succeeds
-    const exists = userRegistrations.some(reg => reg.eventId === registration.eventId);
-    if (!exists) {
-      setUserRegistrations(prev => [...prev, registration]);
-    }
+    // Update local state and persist to localStorage
+    setUserRegistrations(prev => {
+      const exists = prev.some(reg => reg.eventId === registration.eventId);
+      const next = exists ? prev : [...prev, registration];
+      try {
+        localStorage.setItem('gec_user_registrations', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   const handleDeleteBackendRegistration = async (id: string) => {
     try {
-      if (supabase) {
+      if (isSupabaseConfigured && supabase) {
         const { error } = await supabase
           .from('registrations')
           .delete()
@@ -311,7 +380,7 @@ export default function App() {
 
   const handleDeleteSubscriber = async (id: string) => {
     try {
-      if (supabase) {
+      if (isSupabaseConfigured && supabase) {
         const { error } = await supabase
           .from('subscribers')
           .delete()
@@ -350,7 +419,7 @@ export default function App() {
     const updated = userRegistrations.filter(reg => reg.id !== id);
     updateRegistrations(updated);
 
-    if (supabase) {
+    if (isSupabaseConfigured && supabase) {
       try {
         await supabase.from('registrations').delete().eq('id', id);
       } catch (err) {
@@ -364,7 +433,7 @@ export default function App() {
     localStorage.removeItem('gec_user_registrations');
     localStorage.removeItem('cci_user_registrations');
 
-    if (supabase) {
+    if (isSupabaseConfigured && supabase) {
       try {
         await supabase.from('registrations').delete().neq('id', '');
       } catch (err) {

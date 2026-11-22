@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { Song } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { supabase } from '../supabase';
+import { supabase, isSupabaseConfigured } from '../supabase';
 import { downloadLyricsFile } from '../utils/lyricsHelper';
 import LyricsModal from './LyricsModal';
 
@@ -186,7 +186,7 @@ export default function Songs({
     let mounted = true;
 
     const fetchSongs = async () => {
-      if (!supabase) {
+      if (!isSupabaseConfigured || !supabase) {
         if (mounted) setIsLoading(false);
         return;
       }
@@ -531,7 +531,7 @@ export default function Songs({
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 
       // Increment downloads in Supabase
-      if (supabase && song.id) {
+      if (isSupabaseConfigured && supabase && song.id) {
         try {
           await supabase
             .from('Songs')

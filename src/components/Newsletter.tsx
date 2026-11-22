@@ -1,7 +1,9 @@
 import { useState, FormEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Mail, CheckCircle, ArrowRight, Loader2, Bell } from 'lucide-react';
-import { supabase } from '../supabase';
+import { doc, setDoc } from 'firebase/firestore';
+import { supabase, isSupabaseConfigured } from '../supabase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Subscriber } from '../types';
 
 export default function Newsletter() {
@@ -24,30 +26,41 @@ export default function Newsletter() {
     setErrorMsg('');
     setIsSubmitting(true);
 
-    const subscriberId = `sub-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const subscriberId = `sub-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`.slice(0, 128);
+    const cleanEmail = email.trim().toLowerCase().slice(0, 256);
     const subscriberData: Subscriber = {
       id: subscriberId,
-      email: email.trim().toLowerCase(),
-      subscribedAt: new Date().toISOString(),
+      email: cleanEmail,
+      subscribedAt: new Date().toISOString().slice(0, 128),
     };
 
     try {
-      if (!supabase) {
-        throw new Error('Supabase client is not connected.');
+      if (isSupabaseConfigured && supabase) {
+        const { error } = await supabase
+          .from('subscribers')
+          .insert([{
+            id: subscriberId,
+            email: cleanEmail,
+            subscribed_at: subscriberData.subscribedAt
+          }]);
+        if (error) throw error;
+      } else {
+        const path = 'subscribers';
+        try {
+          await setDoc(doc(db, path, subscriberId), {
+            id: subscriberData.id,
+            email: subscriberData.email,
+            subscribedAt: subscriberData.subscribedAt,
+          });
+        } catch (fsErr) {
+          handleFirestoreError(fsErr, OperationType.CREATE, path);
+        }
       }
-      const { error } = await supabase
-        .from('subscribers')
-        .insert([{
-          id: subscriberId,
-          email: email.trim().toLowerCase(),
-          subscribed_at: subscriberData.subscribedAt
-        }]);
-      if (error) throw error;
       setIsSuccess(true);
       setEmail('');
     } catch (err: any) {
-      console.error('Failed to subscribe to Supabase:', err);
-      setErrorMsg(err.message || 'Failed to subscribe. Please verify database connection.');
+      console.error('Failed to subscribe:', err);
+      setErrorMsg('Unable to complete subscription right now. Please try again shortly.');
     } finally {
       setIsSubmitting(false);
     }

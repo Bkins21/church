@@ -16,7 +16,9 @@ export default function AboutUs({ onNavigate }: AboutUsProps) {
       const cached = localStorage.getItem('gec_hero_images_catalog');
       if (cached) {
         const parsed = JSON.parse(cached) as HeroImage[];
-        const filtered = parsed.filter(item => item.section === 'who_we_are');
+        const filtered = parsed.filter(
+          item => item.section === 'who_we_are' && item.imageUrl && !item.imageUrl.includes('hnunflpzqxkwkzjhnbpz.supabase.co')
+        );
         if (filtered.length > 0) return filtered;
       }
     } catch {}
@@ -61,7 +63,9 @@ export default function AboutUs({ onNavigate }: AboutUsProps) {
             const cached = localStorage.getItem('gec_hero_images_catalog');
             if (cached) {
               const parsed = JSON.parse(cached) as HeroImage[];
-              const filtered = parsed.filter(item => item.section === 'who_we_are');
+              const filtered = parsed.filter(
+                item => item.section === 'who_we_are' && item.imageUrl && !item.imageUrl.includes('hnunflpzqxkwkzjhnbpz.supabase.co')
+              );
               if (filtered.length > 0) {
                 loaded = filtered;
               }
