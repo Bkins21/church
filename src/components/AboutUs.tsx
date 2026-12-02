@@ -17,7 +17,7 @@ export default function AboutUs({ onNavigate }: AboutUsProps) {
       if (cached) {
         const parsed = JSON.parse(cached) as HeroImage[];
         const filtered = parsed.filter(
-          item => item.section === 'who_we_are' && item.imageUrl && !item.imageUrl.includes('hnunflpzqxkwkzjhnbpz.supabase.co')
+          item => item.section === 'who_we_are' && item.imageUrl
         );
         if (filtered.length > 0) return filtered;
       }
@@ -64,7 +64,7 @@ export default function AboutUs({ onNavigate }: AboutUsProps) {
             if (cached) {
               const parsed = JSON.parse(cached) as HeroImage[];
               const filtered = parsed.filter(
-                item => item.section === 'who_we_are' && item.imageUrl && !item.imageUrl.includes('hnunflpzqxkwkzjhnbpz.supabase.co')
+                item => item.section === 'who_we_are' && item.imageUrl
               );
               if (filtered.length > 0) {
                 loaded = filtered;

@@ -1,12 +1,28 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { initializeFirestore, getFirestore, doc, getDocFromServer, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId); /* CRITICAL */
-export const auth = getAuth();
+
+let dbInstance: Firestore;
+if (typeof window !== 'undefined') {
+  try {
+    dbInstance = initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    ); /* CRITICAL */
+  } catch {
+    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+} else {
+  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db = dbInstance;
+export const auth = getAuth(app);
 
 // --- Firestore Error Handling ---
 
@@ -60,6 +76,9 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 // --- Connection Verification ---
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     // Attempt a silent read to check online database connection
     await getDocFromServer(doc(db, 'test', 'connection'));

@@ -1,11 +1,10 @@
 import { createClient } from '@supabase/supabase-js';
 
-const DEFUNCT_SUPABASE_HOST = 'hnunflpzqxkwkzjhnbpz.supabase.co';
-
 // Resolve and sanitize Supabase credentials from environment variables only
 const resolveSupabaseCredentials = () => {
-  let envUrl = ((import.meta as any).env?.VITE_SUPABASE_URL || '').trim();
-  let envKey = ((import.meta as any).env?.VITE_SUPABASE_ANON_KEY || '').trim();
+  const env = (import.meta as any).env || {};
+  let envUrl = (env.VITE_SUPABASE_URL || '').trim();
+  let envKey = (env.VITE_SUPABASE_ANON_KEY || env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
 
   // If URL looks like a key and Key looks like a URL, swap them
   if ((envUrl.startsWith('sb_') || envUrl.startsWith('eyJ')) && (envKey.includes('http') || envKey.includes('supabase.co'))) {
@@ -14,31 +13,32 @@ const resolveSupabaseCredentials = () => {
     envKey = temp;
   }
 
-  // Normalize URL protocol if a bare hostname was supplied
+  // Normalize URL protocol if a bare hostname or project ref was supplied
   if (envUrl && !envUrl.startsWith('http://') && !envUrl.startsWith('https://')) {
     if (envUrl.includes('supabase.co')) {
       envUrl = `https://${envUrl}`;
+    } else if (/^[a-z0-9-]+$/i.test(envUrl)) {
+      envUrl = `https://${envUrl}.supabase.co`;
     } else {
       envUrl = '';
     }
   }
 
-  // Never connect to defunct/unreachable Supabase host
-  if (!envUrl || envUrl.includes(DEFUNCT_SUPABASE_HOST) || !envKey || envKey.includes('http')) {
+  if (!envUrl || !envKey || envKey.includes('http')) {
+    return { url: '', key: '' };
+  }
+
+  try {
+    const parsed = new URL(envUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { url: '', key: '' };
+    }
+  } catch {
     return { url: '', key: '' };
   }
 
   return { url: envUrl, key: envKey };
 };
-
-// Clear any stale auth tokens from the defunct Supabase project so auto-refresh cannot fire
-try {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.removeItem('sb-hnunflpzqxkwkzjhnbpz-auth-token');
-  }
-} catch {
-  // Ignore storage errors
-}
 
 const { url: supabaseUrl, key: supabaseAnonKey } = resolveSupabaseCredentials();
 

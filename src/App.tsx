@@ -153,30 +153,32 @@ export default function App() {
         }
 
         // Firestore fallback when Supabase is not configured
-        try {
-          const snapshot = await getDocs(collection(db, 'teachings'));
-          if (active && !snapshot.empty) {
-            const mapped: Teaching[] = snapshot.docs.map((docSnap) => {
-              const t: any = docSnap.data();
-              return {
-                id: t.id || docSnap.id,
-                title: t.title || '',
-                preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
-                series: t.series || t.category || 'Sermon',
-                duration: t.duration || '45 mins',
-                date: t.date || '',
-                description: t.description || 'No description provided.',
-                audioUrl: t.audioUrl || t.audio_url || '',
-                coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop',
-                downloadCount: t.downloadCount || t.download_count || 0,
-                size: t.size || '18.5 MB'
-              };
-            });
-            setTeachings(mapped);
-            return;
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          try {
+            const snapshot = await getDocs(collection(db, 'teachings'));
+            if (active && !snapshot.empty) {
+              const mapped: Teaching[] = snapshot.docs.map((docSnap) => {
+                const t: any = docSnap.data();
+                return {
+                  id: t.id || docSnap.id,
+                  title: t.title || '',
+                  preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+                  series: t.series || t.category || 'Sermon',
+                  duration: t.duration || '45 mins',
+                  date: t.date || '',
+                  description: t.description || 'No description provided.',
+                  audioUrl: t.audioUrl || t.audio_url || '',
+                  coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop',
+                  downloadCount: t.downloadCount || t.download_count || 0,
+                  size: t.size || '18.5 MB'
+                };
+              });
+              setTeachings(mapped);
+              return;
+            }
+          } catch (fsErr) {
+            console.warn('Firestore teachings read fallback notice:', fsErr);
           }
-        } catch (fsErr) {
-          console.warn('Firestore teachings read fallback notice:', fsErr);
         }
 
         // Local cache / static catalog fallback

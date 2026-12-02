@@ -136,27 +136,29 @@ export default function Teachings({
     if (!isSupabaseConfigured || !supabase) {
       try {
         setIsLoading(true);
-        const snapshot = await getDocs(collection(db, 'teachings'));
-        if (!snapshot.empty) {
-          const mapped: Teaching[] = snapshot.docs.map((docSnap) => {
-            const t: any = docSnap.data();
-            return {
-              id: t.id || docSnap.id,
-              title: t.title || '',
-              series: t.series || t.category || 'Sunday Sermon',
-              preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
-              date: t.date || '',
-              duration: t.duration || '45:00',
-              description: t.description || 'No description provided.',
-              audioUrl: t.audioUrl || t.audio_url || '',
-              coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop',
-              downloadCount: t.downloadCount || t.download_count || 0,
-              size: t.size || '18.5 MB'
-            };
-          });
-          setCloudTeachings(mapped);
-          setCurrentTrack(prev => prev ?? mapped[0] ?? null);
-          return;
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          const snapshot = await getDocs(collection(db, 'teachings'));
+          if (!snapshot.empty) {
+            const mapped: Teaching[] = snapshot.docs.map((docSnap) => {
+              const t: any = docSnap.data();
+              return {
+                id: t.id || docSnap.id,
+                title: t.title || '',
+                series: t.series || t.category || 'Sunday Sermon',
+                preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+                date: t.date || '',
+                duration: t.duration || '45:00',
+                description: t.description || 'No description provided.',
+                audioUrl: t.audioUrl || t.audio_url || '',
+                coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop',
+                downloadCount: t.downloadCount || t.download_count || 0,
+                size: t.size || '18.5 MB'
+              };
+            });
+            setCloudTeachings(mapped);
+            setCurrentTrack(prev => prev ?? mapped[0] ?? null);
+            return;
+          }
         }
         const cached = localStorage.getItem('gec_teachings_catalog');
         if (cached) {

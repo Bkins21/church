@@ -80,7 +80,7 @@ export default function Hero({ onNavigate }: HeroProps) {
             if (cached) {
               const parsed = JSON.parse(cached) as HeroImage[];
               const homeOnly = parsed.filter(
-                item => item.section === 'home' && item.imageUrl && !item.imageUrl.includes('hnunflpzqxkwkzjhnbpz.supabase.co')
+                item => item.section === 'home' && item.imageUrl
               );
               if (homeOnly.length > 0) {
                 loadedHomeImages = homeOnly;
