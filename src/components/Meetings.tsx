@@ -1,7 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react';
 import { Calendar, MapPin, Clock, User, Mail, Phone, Ticket, QrCode, Printer, ChevronLeft, CheckCircle2, Trash2, ArrowRight, ShieldCheck, Sparkles, Building2 } from 'lucide-react';
 import { Registration, ChurchEvent } from '../types';
-import { upcomingMeetings, EDIFICE_CONFERENCE_2026_IMAGE } from '../data';
+import { upcomingMeetings } from '../data';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface MeetingsProps {
@@ -43,9 +43,6 @@ export default function Meetings({
   // Form Errors
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // Countdown State
-  const [countdown, setCountdown] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, expired: false });
-
   // Specified GEC Branches list
   const branches = [
     'GEC Onikolobo',
@@ -55,45 +52,19 @@ export default function Meetings({
     'GEC Itori'
   ];
 
-  // Handle prefilled registration from Hero
+  // Handle prefilled registration from Hero (only if registration is open)
   useEffect(() => {
     if (prefilledReg) {
-      const eventToRegister = upcomingMeetings.find(e => e.id === prefilledReg.eventId);
+      const eventToRegister = upcomingMeetings.find(e => e.id === prefilledReg.eventId && e.registrationOpen === true);
       if (eventToRegister) {
         setSelectedEvent(eventToRegister);
         setFirstName(prefilledReg.firstName);
         setSurname(prefilledReg.surname);
         setEmail(prefilledReg.email);
-        onClearPrefilled();
       }
+      onClearPrefilled();
     }
   }, [prefilledReg, onClearPrefilled]);
-
-  // Edifice Conference 2026 Countdown
-  useEffect(() => {
-    const targetDate = new Date('2026-10-30T17:00:00').getTime();
-
-    const updateCountdown = () => {
-      const now = new Date().getTime();
-      const difference = targetDate - now;
-
-      if (difference <= 0) {
-        setCountdown({ days: 0, hours: 0, minutes: 0, seconds: 0, expired: true });
-        return;
-      }
-
-      const days = Math.floor(difference / (1000 * 60 * 60 * 24));
-      const hours = Math.floor((difference % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-      const minutes = Math.floor((difference % (1000 * 60 * 60)) / (1000 * 60));
-      const seconds = Math.floor((difference % (1000 * 60)) / 1000);
-
-      setCountdown({ days, hours, minutes, seconds, expired: false });
-    };
-
-    updateCountdown();
-    const interval = setInterval(updateCountdown, 1000);
-    return () => clearInterval(interval);
-  }, []);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -120,6 +91,10 @@ export default function Meetings({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedEvent) return;
+    if (selectedEvent.registrationOpen !== true || selectedEvent.id === 'edifice-conference-2026') {
+      setSubmitError('Registration for this meeting is closed.');
+      return;
+    }
 
     if (!validateForm()) {
       const firstError = document.querySelector('.text-red-600');
@@ -628,90 +603,14 @@ export default function Meetings({
                 </p>
               </div>
 
-              {/* Countdown Panel with Rich Grass Green Gradient for Edifice Conference */}
-              <div className="relative overflow-hidden bg-gradient-to-br from-[#2D6A4F] via-[#1E5138] to-[#0D2818] border-2 border-[#4E9F5A]/40 rounded-3xl p-6 sm:p-8 lg:p-10 shadow-2xl text-white" id="hero-countdown-panel">
-                <div className="absolute top-0 right-0 w-64 h-64 bg-[#52B788]/20 rounded-full blur-3xl pointer-events-none" />
-                
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center relative z-10">
-                  <div className="lg:col-span-7 space-y-4">
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 min-w-0">
-                      <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border-2 border-white/20 shrink-0 shadow-lg bg-[#0D2818]/60">
-                        <img 
-                          src={EDIFICE_CONFERENCE_2026_IMAGE}
-                          alt="Edifice Conference 2026 Flyer"
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover object-center"
-                        />
-                      </div>
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="inline-flex items-center px-3 py-0.5 bg-[#0D2818]/80 text-[#D8F3DC] border border-[#4E9F5A]/40 rounded-full text-[10px] sm:text-[11px] font-mono uppercase font-bold tracking-wider shadow-sm">
-                          <span>Our next special meeting is...</span>
-                        </div>
-                        <h3 className="text-2xl sm:text-3xl lg:text-4xl font-cinzel font-black text-white tracking-tight">
-                          Edifice Conference 2026
-                        </h3>
-                      </div>
-                    </div>
-                    <p className="text-sm text-[#E8F5E9] leading-relaxed max-w-xl">
-                      Join us for another time of refreshing as we get edified in prayers, teachings and apologias of God's word and the move of the Holy Ghost.
-                    </p>
-                    <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-white font-semibold pt-2">
-                      <span className="flex items-center gap-1.5 bg-white/10 border border-white/15 px-3 py-1.5 rounded-lg">
-                        <Calendar className="h-3.5 w-3.5 text-[#B7E4C7]" />
-                        October 30th - November 1st, 2026
-                      </span>
-                      <span className="flex items-center gap-1.5 bg-white/10 border border-white/15 px-3 py-1.5 rounded-lg">
-                        <MapPin className="h-3.5 w-3.5 text-[#B7E4C7]" />
-                       Peter Akinola Foundation, Abeokuta.
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Countdown Timer Block (Grass Green Container with Crisp White & Mint Digits) */}
-                  <div className="lg:col-span-5 flex flex-col items-center justify-center space-y-4">
-                    <div className="grid grid-cols-4 gap-3 sm:gap-4 w-full">
-                      {[
-                        { label: 'Days', value: countdown.days },
-                        { label: 'Hours', value: countdown.hours },
-                        { label: 'Minutes', value: countdown.minutes },
-                        { label: 'Seconds', value: countdown.seconds }
-                      ].map((item, i) => (
-                        <div key={i} className="flex flex-col items-center bg-[#0D2818]/85 border border-[#2D6A4F]/70 rounded-2xl py-3 px-2 sm:py-4 shadow-md">
-                          <span className="text-2xl sm:text-3xl font-mono font-black text-white">
-                            {String(item.value).padStart(2, '0')}
-                          </span>
-                          <span className="text-[10px] font-mono text-[#B7E4C7] uppercase font-bold tracking-wider mt-1.5">
-                            {item.label}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {userRegistrations.some(r => r.eventId === 'edifice-conference-2026') ? (
-                      <button
-                        onClick={() => {
-                          const pass = userRegistrations.find(r => r.eventId === 'edifice-conference-2026');
-                          if (pass) setActiveTicket(pass);
-                        }}
-                        className="w-full py-3.5 rounded-xl font-display font-bold text-xs uppercase tracking-wider bg-[#F7F5F0] hover:bg-white text-[#0D2818] flex items-center justify-center gap-2 transition-all shadow-md"
-                      >
-                        <ShieldCheck className="h-4 w-4 text-[#2D6A4F]" />
-                        <span>View My Active Pass</span>
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => {
-                          const edificeEvent = upcomingMeetings.find(e => e.id === 'edifice-conference-2026');
-                          if (edificeEvent) setSelectedEvent(edificeEvent);
-                        }}
-                        className="w-full py-3.5 rounded-xl font-display font-black text-xs uppercase tracking-wider bg-[#F7F5F0] hover:bg-white text-[#0D2818] flex items-center justify-center gap-2 shadow-lg transition-all transform hover:-translate-y-0.5"
-                      >
-                        <Ticket className="h-4 w-4 text-[#2D6A4F]" />
-                        <span>Register to Attend</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+              {/* Registration Status Note */}
+              <div className="bg-[#FAF7F2] border border-[#E1D6C7] rounded-3xl p-6 sm:p-8 shadow-sm text-center max-w-3xl mx-auto">
+                <p className="text-xs font-mono uppercase tracking-wider font-bold text-[#A37F3B] mb-2">
+                  Registration Update
+                </p>
+                <p className="text-sm sm:text-base text-[#5A4535] leading-relaxed">
+                  No conference registration is currently open. Registration links for upcoming gatherings will appear on the calendar below once dates are announced.
+                </p>
               </div>
 
               {/* Upcoming Events Catalog List (Beige Cards, Dark Brown Accents, White) */}
@@ -771,7 +670,7 @@ export default function Meetings({
 
                           {/* Action buttons */}
                           <div className="pt-2">
-                            {event.id === 'edifice-conference-2026' ? (
+                            {event.registrationOpen === true ? (
                               isRegistered && regDetails ? (
                                 <div className="flex gap-2">
                                   <button

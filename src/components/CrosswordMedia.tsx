@@ -10,8 +10,16 @@ import {
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, checkIfAdmin } from '../supabase';
 import { Teaching, Registration, Subscriber, Song, GalleryItem, ChurchEvent, Publication, PublicationType, Branch, HeroImage, HeroSection } from '../types';
-import { upcomingMeetings, galleryItems, crossworshipSongsCatalog, ministryBranches, DEFAULT_HOME_HERO_IMAGES, DEFAULT_WHO_WE_ARE_HERO_IMAGES } from '../data';
+import { upcomingMeetings, galleryItems, crossworshipSongsCatalog, ministryBranches, DEFAULT_HOME_HERO_IMAGES, DEFAULT_WHO_WE_ARE_HERO_IMAGES, isEdificeConference2026Teaching, resolveTeachingCoverUrl, normalizePreacherName } from '../data';
 import AdminAnalyticsDashboard, { RawMeetingRegistration } from './AdminAnalyticsDashboard';
+import {
+  isPlaceholderDuration,
+  isPlaceholderSize,
+  probeRemoteAudioDuration,
+  probeRemoteFileSize,
+  readTeachingMetaCache,
+  writeTeachingMetaCache,
+} from './Teachings';
 
 interface CrosswordMediaProps {
   onClose: () => void;
@@ -37,10 +45,129 @@ export default function CrosswordMedia({ onClose, onNavigateHome }: CrosswordMed
   
   // Data lists
   const [teachings, setTeachings] = useState<Teaching[]>([]);
+  const [detectedTeachingSizes, setDetectedTeachingSizes] = useState<Record<string, string>>({});
+  const [detectedTeachingDurations, setDetectedTeachingDurations] = useState<Record<string, string>>({});
+  const cmsMountedRef = useRef<boolean>(true);
+  const cmsInFlightSizeRef = useRef<Set<string>>(new Set());
+  const cmsInFlightDurationRef = useRef<Set<string>>(new Set());
+  const cmsResolvedSizeRef = useRef<Set<string>>(new Set());
+  const cmsResolvedDurationRef = useRef<Set<string>>(new Set());
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [rawMeetingRegistrations, setRawMeetingRegistrations] = useState<RawMeetingRegistration[]>([]);
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    cmsMountedRef.current = true;
+    return () => {
+      cmsMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (teachings.length === 0) return;
+
+    const cache = readTeachingMetaCache();
+    const cachedSizesPatch: Record<string, string> = {};
+    const cachedDurationsPatch: Record<string, string> = {};
+    const sizeQueue: Array<{ id: string; url: string; key: string }> = [];
+    const durationQueue: Array<{ id: string; url: string; key: string }> = [];
+
+    for (const t of teachings) {
+      const rawUrl = ((t as any).audio_url || t.audioUrl || '').trim();
+      if (!rawUrl) continue;
+      let url = rawUrl;
+      try {
+        url = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://localhost').href;
+      } catch {
+        url = rawUrl.replace(/ /g, '%20');
+      }
+      const key = `${t.id}:${url}`;
+      const cached = cache[url];
+
+      if (cached?.size && !isPlaceholderSize(cached.size)) {
+        cachedSizesPatch[t.id] = cached.size;
+        cmsResolvedSizeRef.current.add(key);
+      } else if (!cmsResolvedSizeRef.current.has(key) && !cmsInFlightSizeRef.current.has(key)) {
+        cmsInFlightSizeRef.current.add(key);
+        sizeQueue.push({ id: t.id, url, key });
+      }
+
+      if (cached?.duration && !isPlaceholderDuration(cached.duration)) {
+        cachedDurationsPatch[t.id] = cached.duration;
+        cmsResolvedDurationRef.current.add(key);
+      } else if (!cmsResolvedDurationRef.current.has(key) && !cmsInFlightDurationRef.current.has(key)) {
+        cmsInFlightDurationRef.current.add(key);
+        durationQueue.push({ id: t.id, url, key });
+      }
+    }
+
+    if (Object.keys(cachedSizesPatch).length > 0) {
+      setDetectedTeachingSizes((prev) => ({ ...prev, ...cachedSizesPatch }));
+    }
+    if (Object.keys(cachedDurationsPatch).length > 0) {
+      setDetectedTeachingDurations((prev) => ({ ...prev, ...cachedDurationsPatch }));
+    }
+
+    if (sizeQueue.length > 0) {
+      (async () => {
+        const concurrency = 3;
+        for (let i = 0; i < sizeQueue.length; i += concurrency) {
+          const batch = sizeQueue.slice(i, i + concurrency);
+          await Promise.all(
+            batch.map(async ({ id, url, key }) => {
+              try {
+                const sizeResult = await probeRemoteFileSize(url);
+                if (sizeResult) {
+                  cmsResolvedSizeRef.current.add(key);
+                  writeTeachingMetaCache(url, { size: sizeResult });
+                  if (cmsMountedRef.current) {
+                    setDetectedTeachingSizes((prev) => (prev[id] === sizeResult ? prev : { ...prev, [id]: sizeResult }));
+                  }
+                }
+              } finally {
+                cmsInFlightSizeRef.current.delete(key);
+              }
+            })
+          );
+        }
+      })();
+    }
+
+    if (durationQueue.length > 0) {
+      (async () => {
+        const concurrency = 2;
+        for (let i = 0; i < durationQueue.length; i += concurrency) {
+          const batch = durationQueue.slice(i, i + concurrency);
+          await Promise.all(
+            batch.map(async ({ id, url, key }) => {
+              try {
+                const durationResult = await probeRemoteAudioDuration(url);
+                if (durationResult) {
+                  cmsResolvedDurationRef.current.add(key);
+                  writeTeachingMetaCache(url, { duration: durationResult });
+                  if (cmsMountedRef.current) {
+                    setDetectedTeachingDurations((prev) =>
+                      prev[id] === durationResult ? prev : { ...prev, [id]: durationResult }
+                    );
+                  }
+                }
+                const updatedCache = readTeachingMetaCache()[url];
+                if (updatedCache?.size && cmsMountedRef.current) {
+                  cmsResolvedSizeRef.current.add(key);
+                  setDetectedTeachingSizes((prev) =>
+                    prev[id] === updatedCache.size ? prev : { ...prev, [id]: updatedCache.size! }
+                  );
+                }
+              } finally {
+                cmsInFlightDurationRef.current.delete(key);
+              }
+            })
+          );
+        }
+      })();
+    }
+  }, [teachings]);
 
   // Delete tracking states
   const [deletingSermonId, setDeletingSermonId] = useState<string | null>(null);
@@ -132,12 +259,10 @@ export default function CrosswordMedia({ onClose, onNavigateHome }: CrosswordMed
       const saved = localStorage.getItem('gec_upcoming_meetings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        return parsed.map((e: ChurchEvent) => {
-          if (e.id === 'edifice-conference-2026') {
-            return { ...e, banner: upcomingMeetings[0].banner };
-          }
-          return e;
-        });
+        if (Array.isArray(parsed)) {
+          const active = parsed.filter((e: ChurchEvent) => e.id !== 'edifice-conference-2026');
+          return active.length > 0 ? active : upcomingMeetings;
+        }
       }
       return upcomingMeetings;
     } catch {
@@ -181,7 +306,8 @@ export default function CrosswordMedia({ onClose, onNavigateHome }: CrosswordMed
   const [sermonTitle, setSermonTitle] = useState('');
   const [sermonSpeaker, setSermonSpeaker] = useState('');
   const [sermonCategory, setSermonCategory] = useState('Edifice Conference');
-  const [sermonDuration, setSermonDuration] = useState('45 mins');
+  const [sermonDuration, setSermonDuration] = useState('');
+  const [sermonFileSize, setSermonFileSize] = useState('');
   const [sermonDate, setSermonDate] = useState(new Date().toISOString().split('T')[0]);
   const [coverUrl, setCoverUrl] = useState('');
   const [audioFile, setAudioFile] = useState<File | null>(null);
@@ -693,15 +819,15 @@ const fetchCloudSongs = async () => {
         const mappedTeachings: Teaching[] = teachingsData.map((t: any) => ({
           id: t.id,
           title: t.title,
-          preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+          preacher: normalizePreacherName(t.preacher || t.speaker),
           series: t.series || t.category || 'Sermon',
-          duration: t.duration || '45 mins',
+          duration: t.duration || '',
           date: t.date,
           description: t.description || 'Systematic theological sermon.',
           audioUrl: t.audio_url || t.audioUrl || '',
-          coverUrl: t.cover_url || t.coverUrl || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop',
+          coverUrl: resolveTeachingCoverUrl(t, 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop'),
           downloadCount: t.download_count || t.downloadCount || 0,
-          size: t.size || '15 MB'
+          size: t.size || ''
         }));
         setTeachings(mappedTeachings);
       }
@@ -921,19 +1047,33 @@ const fetchCloudSongs = async () => {
       const newSermonId = `sermon-${Date.now()}`;
       const coverImage = coverUrl.trim() || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop';
 
-      const { error: dbError } = await supabase
+      const payload: Record<string, any> = {
+        id: newSermonId,
+        title: sermonTitle,
+        speaker: sermonSpeaker,
+        category: sermonCategory,
+        duration: sermonDuration.trim(),
+        date: sermonDate,
+        audio_url: publicUrl,
+        cover_url: coverImage,
+        created_at: new Date().toISOString()
+      };
+      if (sermonFileSize) {
+        payload.size = sermonFileSize;
+      }
+
+      let { error: dbError } = await supabase
         .from('teachings')
-        .insert([{
-          id: newSermonId,
-          title: sermonTitle,
-          speaker: sermonSpeaker,
-          category: sermonCategory,
-          duration: sermonDuration,
-          date: sermonDate,
-          audio_url: publicUrl,
-          cover_url: coverImage,
-          created_at: new Date().toISOString()
-        }]);
+        .insert([payload]);
+
+      // Retry without size if the remote teachings table does not yet have a size column
+      if (dbError && payload.size && String(dbError.message || '').toLowerCase().includes('size')) {
+        const { size: _ignoredSize, ...payloadWithoutSize } = payload;
+        const retryRes = await supabase
+          .from('teachings')
+          .insert([payloadWithoutSize]);
+        dbError = retryRes.error;
+      }
 
       if (dbError) throw dbError;
 
@@ -943,6 +1083,8 @@ const fetchCloudSongs = async () => {
       // Reset form
       setSermonTitle('');
       setSermonSpeaker('');
+      setSermonDuration('');
+      setSermonFileSize('');
       setCoverUrl('');
       setAudioFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -3738,11 +3880,11 @@ CREATE POLICY "Allow all operations for Songs" ON public."Songs" FOR ALL USING (
 
                         <div>
                           <label className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
-                            Sermon Length / Duration
+                            Sermon Length / Duration (Auto-detected)
                           </label>
                           <input
                             type="text"
-                            placeholder="58 mins"
+                            placeholder="Auto-detected when audio is selected"
                             value={sermonDuration}
                             onChange={(e) => setSermonDuration(e.target.value)}
                             className="w-full bg-rich-black/95 border border-midnight-blue focus:border-cci-gold-500 rounded-xl py-3 px-4 text-xs text-white placeholder-medium-gray focus:outline-none transition-all"
@@ -3787,10 +3929,53 @@ CREATE POLICY "Allow all operations for Songs" ON public."Songs" FOR ALL USING (
                             accept="audio/*"
                             onChange={(e) => {
                               const file = e.target.files?.[0];
-                              if (file) setAudioFile(file);
+                              if (file) {
+                                setAudioFile(file);
+                                // Auto-detect file size
+                                const bytes = file.size;
+                                if (bytes >= 1024 * 1024 * 1024) {
+                                  setSermonFileSize(`${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`);
+                                } else if (bytes >= 1024 * 1024) {
+                                  setSermonFileSize(`${(bytes / (1024 * 1024)).toFixed(1)} MB`);
+                                } else if (bytes >= 1024) {
+                                  setSermonFileSize(`${Math.round(bytes / 1024)} KB`);
+                                } else {
+                                  setSermonFileSize(`${bytes} B`);
+                                }
+                                // Auto-detect duration from audio metadata
+                                try {
+                                  const probe = new Audio();
+                                  const objectUrl = URL.createObjectURL(file);
+                                  probe.preload = 'metadata';
+                                  const cleanup = () => {
+                                    try { URL.revokeObjectURL(objectUrl); } catch {}
+                                  };
+                                  probe.onloadedmetadata = () => {
+                                    const secs = Math.round(probe.duration || 0);
+                                    if (secs > 0) {
+                                      const hrs = Math.floor(secs / 3600);
+                                      const mins = Math.floor((secs % 3600) / 60);
+                                      const rem = secs % 60;
+                                      setSermonDuration(
+                                        hrs > 0
+                                          ? `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+                                          : `${mins}:${String(rem).padStart(2, '0')}`
+                                      );
+                                    }
+                                    cleanup();
+                                  };
+                                  probe.onerror = cleanup;
+                                  probe.src = objectUrl;
+                                } catch {}
+                              }
                             }}
                             className="w-full bg-rich-black/95 border border-midnight-blue focus:border-cci-gold-500 rounded-xl py-2 px-4 text-xs text-white focus:outline-none transition-all file:mr-4 file:py-1 file:px-3 file:rounded-md file:border-0 file:text-[10px] file:font-mono file:bg-midnight-blue file:text-soft-white hover:file:bg-midnight-blue/80"
                           />
+                          {(sermonFileSize || sermonDuration) && (
+                            <p className="text-[10px] font-mono text-cci-gold-400 mt-1">
+                              Detected: {[sermonFileSize, sermonDuration].filter(Boolean).join(' • ')}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -3879,21 +4064,43 @@ CREATE POLICY "Allow all operations for Songs" ON public."Songs" FOR ALL USING (
                               <tr key={t.id} className="hover:bg-midnight-blue/15 transition-all">
                                 <td className="py-3.5 px-4 font-semibold text-white">
                                   <div className="flex items-center gap-3">
-                                    <div className="w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-midnight-blue">
-                                      <img src={t.coverUrl} className="w-full h-full object-cover" alt="" />
-                                    </div>
+                                    {(() => {
+                                      const isConferenceFlyer = isEdificeConference2026Teaching(t);
+                                      const thumbSrc = resolveTeachingCoverUrl(
+                                        t,
+                                        'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop'
+                                      );
+                                      return (
+                                        <div className={`w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-midnight-blue ${isConferenceFlyer ? 'bg-[#F7F4EB]' : ''}`}>
+                                          <img
+                                            src={thumbSrc}
+                                            className={`w-full h-full ${isConferenceFlyer ? 'object-contain' : 'object-cover'}`}
+                                            alt={isConferenceFlyer ? 'Edifice Conference 2026 flyer' : ''}
+                                          />
+                                        </div>
+                                      );
+                                    })()}
                                     <div>
                                       <div className="line-clamp-1">{t.title}</div>
                                       <div className="text-[10px] font-mono text-slate-500 truncate max-w-xs">{t.audioUrl}</div>
                                     </div>
                                   </div>
                                 </td>
-                                <td className="py-3.5 px-4 font-sans font-medium text-slate-300">{t.speaker}</td>
+                                <td className="py-3.5 px-4 font-sans font-medium text-slate-300">{normalizePreacherName(t.speaker || t.preacher)}</td>
                                 <td className="py-3.5 px-4 font-mono text-[10px]">
                                   <span className="bg-midnight-blue/60 text-electric-blue border border-electric-blue/10 px-2 py-0.5 rounded mr-2 uppercase">
                                     {t.category}
                                   </span>
-                                  <span className="text-slate-400">{t.duration}</span>
+                                  {(() => {
+                                    const realDuration = detectedTeachingDurations[t.id] || (!isPlaceholderDuration(t.duration) ? t.duration : '');
+                                    const realSize = detectedTeachingSizes[t.id] || (!isPlaceholderSize(t.size) ? t.size : '');
+                                    return (
+                                      <>
+                                        {realDuration && <span className="text-slate-400 mr-2">{realDuration}</span>}
+                                        {realSize && <span className="text-slate-500">{realSize}</span>}
+                                      </>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-3.5 px-4 font-sans text-slate-400">{t.date}</td>
                                 <td className="py-3.5 px-4 text-right">

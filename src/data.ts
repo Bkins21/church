@@ -7,18 +7,6 @@ export const EDIFICE_CONFERENCE_2026_IMAGE = edificeConferenceFlyer;
 
 export const upcomingMeetings: ChurchEvent[] = [
   {
-    id: 'edifice-conference-2026',
-    title: 'Edifice Conference',
-    date: 'October 30th to November 1st, 2026',
-    time: 'Friday - 5pm, Saturday - 7am, Sunday - 6am',
-    location: 'Peter Akinola Foundation, Abeokuta',
-    
-    banner: EDIFICE_CONFERENCE_2026_IMAGE,
-    description: 'Our annual centerpiece conference building a solid, unshakeable foundation in Christian theology, ministry leadership, and doctrinal clarity.',
-  
-    registeredCount: 0
-  },
-  {
     id: 'end-of-year-retreat-2026',
     title: 'End of the year Retreat',
     date: 'Coming soon in December 2026',
@@ -27,7 +15,8 @@ export const upcomingMeetings: ChurchEvent[] = [
     mode: 'physical',
     banner: 'https://images.unsplash.com/photo-1518495973542-4542c06a5843?q=80&w=1200&auto=format&fit=crop',
     description: 'Our annual end of year spiritual convergence to reflect on God’s saving grace, build powerful prayer habits, and receive strategic apostolic direction for the coming year.',
-    registeredCount: 0
+    registeredCount: 0,
+    registrationOpen: false
   },
   {
     id: 'oasis-camp-meeting-2027',
@@ -35,9 +24,9 @@ export const upcomingMeetings: ChurchEvent[] = [
     date: 'Coming soon in 2027',
     time: 'To be announced',
     location: 'To be announced',
-    
     banner: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200&auto=format&fit=crop',
-        registeredCount: 0
+    registeredCount: 0,
+    registrationOpen: false
   },
   {
     id: 'reaching-world-campmeeting-2027',
@@ -45,11 +34,10 @@ export const upcomingMeetings: ChurchEvent[] = [
     date: 'Coming soon in 2027',
     time: 'To be announced',
     location: 'To be announced',
-    
     banner: 'https://images.unsplash.com/photo-1515162305285-0293e4767cc2?q=80&w=1200&auto=format&fit=crop',
     description: 'A powerful global gathering focused on missions expansion, global evangelism, and reaching our world with the saving message of Jesus Christ.',
-    
-    registeredCount: 0
+    registeredCount: 0,
+    registrationOpen: false
   }
 ];
 
@@ -221,3 +209,59 @@ export const DEFAULT_WHO_WE_ARE_HERO_IMAGES: HeroImage[] = [
     displayOrder: 1,
   },
 ];
+
+export function isEdificeConference2026Teaching(teaching: {
+  title?: string;
+  series?: string;
+  category?: string;
+  date?: string;
+}): boolean {
+  const title = (teaching.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const series = (teaching.series || teaching.category || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const date = (teaching.date || '').trim().toLowerCase();
+
+  if (
+    title === 'as we go' ||
+    title.includes('what is man track 1') ||
+    title.includes('what is man track 2') ||
+    title.includes('what is man (track 1)') ||
+    title.includes('what is man (track 2)') ||
+    /what is man\s*[-–:]?\s*track\s*[12]\b/.test(title)
+  ) {
+    return true;
+  }
+
+  if (
+    series.includes('edifice conference') &&
+    (series.includes('2026') || date.includes('2026'))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function resolveTeachingCoverUrl(
+  teaching: {
+    title?: string;
+    series?: string;
+    category?: string;
+    date?: string;
+    coverUrl?: string;
+    cover_url?: string;
+  },
+  fallbackUrl: string
+): string {
+  if (isEdificeConference2026Teaching(teaching)) {
+    return EDIFICE_CONFERENCE_2026_IMAGE;
+  }
+  return teaching.coverUrl || teaching.cover_url || fallbackUrl;
+}
+
+export function normalizePreacherName(raw?: string): string {
+  const value = (raw || '').trim();
+  if (!value) return 'Pastor Abiodun Adebayo';
+  return value.replace(/\bAbiodun\s+Adebyo\b/gi, 'Abiodun Adebayo');
+}
+
+

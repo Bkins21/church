@@ -9,7 +9,7 @@ import Footer from './components/Footer';
 import Songs from './components/Songs';
 import AboutUs from './components/AboutUs';
 import Ministries from './components/Ministries';
-import { teachingsCatalog } from './data';
+import { teachingsCatalog, resolveTeachingCoverUrl, normalizePreacherName } from './data';
 import Newsletter from './components/Newsletter';
 
 import { Registration, Publication, Teaching, Song, Subscriber } from './types';
@@ -137,15 +137,15 @@ export default function App() {
             const mapped: Teaching[] = data.map((t: any) => ({
               id: t.id,
               title: t.title || '',
-              preacher: t.speaker || t.preacher || 'Pastor Abiodun Adebayo',
+              preacher: normalizePreacherName(t.speaker || t.preacher),
               series: t.category || t.series || 'Sermon',
-              duration: t.duration || '45 mins',
+              duration: t.duration || '',
               date: t.date || '',
               description: t.description || 'No description provided.',
               audioUrl: t.audio_url || t.audioUrl || '',
-              coverUrl: t.cover_url || t.coverUrl || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop',
+              coverUrl: resolveTeachingCoverUrl(t, 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop'),
               downloadCount: t.download_count || t.downloadCount || 0,
-              size: t.size || '18.5 MB'
+              size: t.size || ''
             }));
             setTeachings(mapped);
             return;
@@ -162,15 +162,15 @@ export default function App() {
                 return {
                   id: t.id || docSnap.id,
                   title: t.title || '',
-                  preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+                  preacher: normalizePreacherName(t.preacher || t.speaker),
                   series: t.series || t.category || 'Sermon',
-                  duration: t.duration || '45 mins',
+                  duration: t.duration || '',
                   date: t.date || '',
                   description: t.description || 'No description provided.',
                   audioUrl: t.audioUrl || t.audio_url || '',
-                  coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop',
+                  coverUrl: resolveTeachingCoverUrl(t, 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?q=80&w=600&auto=format&fit=crop'),
                   downloadCount: t.downloadCount || t.download_count || 0,
-                  size: t.size || '18.5 MB'
+                  size: t.size || ''
                 };
               });
               setTeachings(mapped);
@@ -304,6 +304,13 @@ export default function App() {
 
   // Add handlers
   const handleRegisterSuccess = async (registration: Registration) => {
+    if (
+      registration.eventId === 'edifice-conference-2026' ||
+      registration.eventTitle?.toLowerCase().includes('edifice conference')
+    ) {
+      throw new Error('Registration for Edifice Conference 2026 has closed.');
+    }
+
     const firstName = registration.firstName || registration.userName.split(' ')[0] || '';
     const surname = registration.surname || registration.userName.split(' ').slice(1).join(' ') || '';
 

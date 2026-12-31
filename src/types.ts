@@ -12,6 +12,7 @@ export interface ChurchEvent {
   speaker?: string;
   capacity?: number;
   registeredCount: number;
+  registrationOpen?: boolean;
 }
 
 export interface Teaching {

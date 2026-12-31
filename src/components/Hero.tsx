@@ -3,7 +3,7 @@ import { Calendar, Music, MapPin, ArrowRight, Clock, BookOpen, Volume2, Users, S
 import { motion, AnimatePresence } from 'motion/react';
 import { Registration, HeroImage } from '../types';
 import { supabase, isSupabaseConfigured } from '../supabase';
-import { EDIFICE_CONFERENCE_2026_IMAGE, DEFAULT_HOME_HERO_IMAGES } from '../data';
+import { DEFAULT_HOME_HERO_IMAGES } from '../data';
 
 interface HeroProps {
   onNavigate: (tab: string) => void;
@@ -35,7 +35,6 @@ function formatAltText(filename: string): string {
 }
 
 export default function Hero({ onNavigate }: HeroProps) {
-  const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
   const [heroBackgrounds, setHeroBackgrounds] = useState<HeroBackground[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [currentBgIndex, setCurrentBgIndex] = useState(0);
@@ -154,31 +153,6 @@ export default function Hero({ onNavigate }: HeroProps) {
 
     return () => clearInterval(bgInterval);
   }, [heroBackgrounds.length]);
-
-  // Calculate dynamic countdown to Edifice Conference (October 30th, 2026, 5:00 PM)
-  useEffect(() => {
-    const calculateCountdown = () => {
-      const now = new Date();
-      const targetDate = new Date('2026-10-30T17:00:00');
-      const difference = targetDate.getTime() - now.getTime();
-      
-      if (difference <= 0) {
-        setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0 });
-        return;
-      }
-
-      const days = Math.floor(difference / (1000 * 60 * 60 * 24));
-      const hours = Math.floor((difference / (1000 * 60 * 60)) % 24);
-      const minutes = Math.floor((difference / 1000 / 60) % 60);
-      const seconds = Math.floor((difference / 1000) % 60);
-
-      setTimeLeft({ days, hours, minutes, seconds });
-    };
-
-    calculateCountdown();
-    const interval = setInterval(calculateCountdown, 1000);
-    return () => clearInterval(interval);
-  }, []);
 
   const corePillars = [
     {
@@ -388,7 +362,7 @@ export default function Hero({ onNavigate }: HeroProps) {
         </div>
       </section>
 
-      {/* SECTION 2: Featured Upcoming Spotlight Gathering Section (Full-Width Strip) */}
+      {/* SECTION 2: Upcoming Gatherings Spotlight Section (Full-Width Strip) */}
       <section className="w-full bg-[#F7F5F0] py-12 sm:py-16 border-b border-[#E4DCD0]" id="spotlight-section">
         <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
           <motion.div
@@ -402,44 +376,20 @@ export default function Hero({ onNavigate }: HeroProps) {
             
             <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative z-10">
               <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left min-w-0">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border-2 border-[#E4DCD0] shadow-md shrink-0 bg-[#F7F5F0]">
-                  <img
-                    src={EDIFICE_CONFERENCE_2026_IMAGE}
-                    alt="Edifice Conference 2026"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover object-center"
-                  />
+                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-2 border-[#E4DCD0] shadow-md shrink-0 bg-[#F7F5F0] flex items-center justify-center">
+                  <Calendar className="h-7 w-7 sm:h-8 sm:w-8 text-[#A36B3B]" />
                 </div>
                 <div className="space-y-1 min-w-0">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#A36B3B]/10 text-[#A36B3B] text-[10px] font-mono font-bold uppercase tracking-wider">
-                    <span>Next Flagship Gathering</span>
+                    <span>Upcoming Gatherings</span>
                   </div>
                   <h3 className="font-display text-xl sm:text-2xl font-bold text-[#141416] truncate">
-                    Edifice Conference 2026
+                    2027 Meetings & Campmeetings
                   </h3>
                   <p className="text-xs sm:text-sm text-[#54575E]">
-                    October 30th – November 1st, 2026 • Abeokuta
+                    Oasis Camp Meeting & Reaching our World CampMeeting • Dates to be announced
                   </p>
                 </div>
-              </div>
-
-              {/* Countdown Grid */}
-              <div className="grid grid-cols-4 gap-2 sm:gap-3 shrink-0">
-                {[
-                  { label: 'Days', value: timeLeft.days },
-                  { label: 'Hours', value: timeLeft.hours },
-                  { label: 'Mins', value: timeLeft.minutes },
-                  { label: 'Secs', value: timeLeft.seconds },
-                ].map((item, idx) => (
-                  <div key={idx} className="flex flex-col items-center justify-center bg-[#F7F5F0] border border-[#E4DCD0] rounded-xl px-3 py-2.5 min-w-[56px] sm:min-w-[64px]">
-                    <span className="font-mono text-lg sm:text-xl font-bold text-[#A36B3B] leading-none">
-                      {String(item.value).padStart(2, '0')}
-                    </span>
-                    <span className="text-[9px] uppercase tracking-wider text-[#8A8E96] font-mono mt-1 font-semibold">
-                      {item.label}
-                    </span>
-                  </div>
-                ))}
               </div>
 
               <button
@@ -447,7 +397,7 @@ export default function Hero({ onNavigate }: HeroProps) {
                 className="px-6 py-3 rounded-xl bg-[#A36B3B] hover:bg-[#8D5A30] text-white font-display font-bold text-xs uppercase tracking-wider shrink-0 transition-all cursor-pointer shadow-md flex items-center gap-1.5"
                 id="hero-btn-spotlight-register"
               >
-                <span>Attend</span>
+                <span>View Meetings</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>

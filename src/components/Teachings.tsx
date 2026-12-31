@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, ChangeEvent, FormEvent } from 'react';
 import { Search, Play, Pause, Download, Volume2, Music, Clock, User, Disc, Check, Flame, ChevronRight, VolumeX, ShieldAlert, ShieldCheck, Lock, Unlock, Plus, FileAudio, X, Key, CheckCircle, Trash2, Loader2, Repeat, Repeat1, RotateCcw, RotateCw, Calendar } from 'lucide-react';
 import { Teaching } from '../types';
-import { teachingsCatalog } from '../data';
+import { teachingsCatalog, EDIFICE_CONFERENCE_2026_IMAGE, isEdificeConference2026Teaching, resolveTeachingCoverUrl, normalizePreacherName } from '../data';
 import { motion, AnimatePresence } from 'motion/react';
 import { collection, getDocs } from 'firebase/firestore';
 import { supabase, isSupabaseConfigured } from '../supabase';
@@ -21,6 +21,355 @@ export function formatDetectedDuration(totalSeconds: number): string {
     return `${hours}:${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
   }
   return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
+}
+
+// Helper to format raw byte counts into human-readable file sizes
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${Math.round(bytes)} B`;
+}
+
+const TEACHING_META_CACHE_KEY = 'gec_teaching_meta_cache_v2';
+
+interface CachedTeachingMeta {
+  size?: string;
+  duration?: string;
+}
+
+function normalizeAudioUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed, typeof window !== 'undefined' ? window.location.origin : 'https://localhost').href;
+  } catch {
+    return trimmed.replace(/ /g, '%20');
+  }
+}
+
+export function readTeachingMetaCache(): Record<string, CachedTeachingMeta> {
+  try {
+    const raw = localStorage.getItem(TEACHING_META_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeTeachingMetaCache(audioUrl: string, patch: CachedTeachingMeta): void {
+  const key = normalizeAudioUrl(audioUrl);
+  if (!key) return;
+  try {
+    const cache = readTeachingMetaCache();
+    const prev = cache[key] || {};
+    const next: CachedTeachingMeta = {
+      ...(prev.size ? { size: prev.size } : {}),
+      ...(prev.duration ? { duration: prev.duration } : {}),
+      ...(patch.size ? { size: patch.size } : {}),
+      ...(patch.duration ? { duration: patch.duration } : {}),
+    };
+    cache[key] = next;
+    localStorage.setItem(TEACHING_META_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+// Detect stale hardcoded placeholder or invalid values stored previously or supplied as fallbacks
+export function isPlaceholderSize(size?: string): boolean {
+  if (!size) return true;
+  const normalized = size.trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    !normalized ||
+    normalized === 'unknown' ||
+    normalized === 'n/a' ||
+    normalized === 'null' ||
+    normalized === 'undefined' ||
+    /^0(\.0+)?\s*(b|kb|mb|gb)$/.test(normalized) ||
+    /^18\.5\s*mb$/.test(normalized) ||
+    /^15(\.0+)?\s*mb$/.test(normalized)
+  );
+}
+
+export function isPlaceholderDuration(dur?: string): boolean {
+  if (!dur) return true;
+  const normalized = dur.trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    !normalized ||
+    normalized === '0:00' ||
+    normalized === '00:00' ||
+    normalized === '0:00:00' ||
+    normalized === '00:00:00' ||
+    normalized === '45:00' ||
+    normalized === '45' ||
+    normalized === '--:--' ||
+    normalized === 'detected' ||
+    normalized === 'pending' ||
+    normalized === 'loading' ||
+    normalized === 'unknown' ||
+    normalized === 'n/a' ||
+    normalized === 'null' ||
+    normalized === 'undefined' ||
+    normalized.includes('nan') ||
+    normalized.includes('infinity') ||
+    /^45\s*(min|mins|minute|minutes|m)$/.test(normalized) ||
+    normalized === '45:00 mins'
+  );
+}
+
+// Cache Supabase Storage folder listings per session to avoid repeated list() calls
+const storageFolderSizeCache = new Map<string, Promise<Map<string, number>>>();
+
+async function getSupabaseObjectSize(url: string): Promise<string> {
+  if (!isSupabaseConfigured || !supabase) return '';
+  const storageMatch = url.match(/\/storage\/v1\/object\/(?:public|sign)\/([^/]+)\/(.+)/);
+  if (!storageMatch) return '';
+
+  try {
+    const bucket = decodeURIComponent(storageMatch[1]);
+    const rawPath = storageMatch[2].split('?')[0].split('#')[0];
+    const fullPath = decodeURIComponent(rawPath);
+    const lastSlash = fullPath.lastIndexOf('/');
+    const folder = lastSlash >= 0 ? fullPath.slice(0, lastSlash) : '';
+    const fileName = lastSlash >= 0 ? fullPath.slice(lastSlash + 1) : fullPath;
+    if (!fileName) return '';
+
+    const cacheKey = `${bucket}::${folder}`;
+    let folderPromise = storageFolderSizeCache.get(cacheKey);
+    if (!folderPromise) {
+      folderPromise = (async () => {
+        const sizeMap = new Map<string, number>();
+        const { data, error } = await supabase.storage
+          .from(bucket)
+          .list(folder, { limit: 1000 });
+        if (!error && Array.isArray(data)) {
+          for (const item of data) {
+            const bytes = Number((item.metadata as any)?.size || 0);
+            if (item.name && bytes > 0) {
+              sizeMap.set(item.name, bytes);
+            }
+          }
+        }
+        return sizeMap;
+      })();
+      storageFolderSizeCache.set(cacheKey, folderPromise);
+    }
+
+    const sizeMap = await folderPromise;
+    const bytes = sizeMap.get(fileName) || 0;
+    return bytes > 0 ? formatFileSize(bytes) : '';
+  } catch {
+    return '';
+  }
+}
+
+// Probe remote audio URL for exact byte size via HEAD, 1-byte Range GET, or Supabase Storage metadata
+export async function probeRemoteFileSize(url: string): Promise<string> {
+  if (!url) return '';
+
+  try {
+    const headRes = await fetch(url, { method: 'HEAD', mode: 'cors' });
+    if (headRes.ok) {
+      const cl = headRes.headers.get('content-length');
+      const bytes = cl ? parseInt(cl, 10) : 0;
+      if (bytes > 0) return formatFileSize(bytes);
+    }
+  } catch {
+    // Fall through to Range probe
+  }
+
+  try {
+    const rangeRes = await fetch(url, {
+      method: 'GET',
+      mode: 'cors',
+      headers: { Range: 'bytes=0-0' },
+    });
+    if (rangeRes.ok || rangeRes.status === 206) {
+      const contentRange = rangeRes.headers.get('content-range');
+      let bytes = 0;
+      if (contentRange) {
+        const match = contentRange.match(/\/(\d+)$/);
+        if (match) {
+          bytes = parseInt(match[1], 10);
+        }
+      }
+      if (!bytes && rangeRes.status === 200) {
+        const cl = rangeRes.headers.get('content-length');
+        bytes = cl ? parseInt(cl, 10) : 0;
+      }
+      // Cancel body stream immediately so servers that ignore Range don't download the whole file
+      try {
+        await rangeRes.body?.cancel?.();
+      } catch {
+        // Ignore cancel errors
+      }
+      if (bytes > 0) return formatFileSize(bytes);
+    } else {
+      try {
+        await rangeRes.body?.cancel?.();
+      } catch {
+        // Ignore cancel errors
+      }
+    }
+  } catch {
+    // Fall through to Supabase Storage metadata lookup
+  }
+
+  return getSupabaseObjectSize(url);
+}
+
+// Probe an HTMLAudioElement source for exact finite duration, including the Infinity seek nudge for VBR/streaming MP3s
+function probeAudioElementDuration(src: string, timeoutMs: number): Promise<number> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let nudgedInfinity = false;
+    const audio = new Audio();
+    audio.preload = 'metadata';
+
+    const finish = (seconds: number) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      audio.removeEventListener('loadedmetadata', onMeta);
+      audio.removeEventListener('durationchange', onMeta);
+      audio.removeEventListener('timeupdate', onMeta);
+      audio.removeEventListener('error', onError);
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch {}
+      resolve(Number.isFinite(seconds) && seconds > 0 ? seconds : 0);
+    };
+
+    const onMeta = () => {
+      const dur = audio.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        finish(dur);
+        return;
+      }
+      // Many VBR MP3s and streaming containers report Infinity until forced to seek to EOF
+      if (!nudgedInfinity && (dur === Infinity || dur === 0)) {
+        nudgedInfinity = true;
+        try {
+          audio.currentTime = 1e101;
+        } catch {
+          // Ignore seek errors
+        }
+      }
+    };
+
+    const onError = () => finish(0);
+    const timer = window.setTimeout(() => finish(0), timeoutMs);
+
+    audio.addEventListener('loadedmetadata', onMeta);
+    audio.addEventListener('durationchange', onMeta);
+    audio.addEventListener('timeupdate', onMeta);
+    audio.addEventListener('error', onError);
+    audio.src = src;
+    try {
+      audio.load();
+    } catch {
+      finish(0);
+    }
+  });
+}
+
+// Fetch audio blob as a last-resort fallback (uses direct CORS fetch, then Supabase Storage SDK)
+async function fetchAudioBlobFallback(url: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(url, { mode: 'cors' });
+    if (res.ok) {
+      const blob = await res.blob();
+      if (blob.size > 0) return blob;
+    }
+  } catch {
+    // Try Supabase Storage SDK below
+  }
+
+  const storageMatch = url.match(/\/storage\/v1\/object\/(?:public|sign)\/([^/]+)\/(.+)/);
+  if (storageMatch && isSupabaseConfigured && supabase) {
+    try {
+      const bucket = decodeURIComponent(storageMatch[1]);
+      const encodedPath = storageMatch[2].split('?')[0].split('#')[0];
+      const filePath = decodeURIComponent(encodedPath);
+      const { data, error } = await supabase.storage.from(bucket).download(filePath);
+      if (!error && data && data.size > 0) {
+        return data;
+      }
+    } catch {
+      // Ignore fallback errors
+    }
+  }
+
+  return null;
+}
+
+// Probe remote audio URL metadata for exact duration (with Infinity seek nudge, Blob URL, and AudioContext fallbacks)
+export async function probeRemoteAudioDuration(rawUrl: string): Promise<string> {
+  const url = normalizeAudioUrl(rawUrl);
+  if (!url) return '';
+
+  // Tier 1: Lightweight metadata + Infinity seek nudge (minimal bytes over Range)
+  const fastSeconds = await probeAudioElementDuration(url, 15000);
+  if (fastSeconds > 0) {
+    return formatDetectedDuration(fastSeconds);
+  }
+
+  // Tier 2/3: Only for stubborn files (e.g. VBR MP3 without Xing header, unindexed container, or Range issues)
+  const blob = await fetchAudioBlobFallback(url);
+  if (!blob) return '';
+
+  // Record exact file size opportunistically when we had to fetch the blob
+  const exactSize = formatFileSize(blob.size);
+  if (exactSize) {
+    writeTeachingMetaCache(url, { size: exactSize });
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const blobSeconds = await probeAudioElementDuration(objectUrl, 10000);
+    if (blobSeconds > 0) {
+      return formatDetectedDuration(blobSeconds);
+    }
+  } finally {
+    try {
+      URL.revokeObjectURL(objectUrl);
+    } catch {}
+  }
+
+  // Tier 3: Sample-accurate Web Audio decode fallback
+  try {
+    const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      try {
+        const buffer = await blob.arrayBuffer();
+        const audioBuffer = await ctx.decodeAudioData(buffer);
+        if (Number.isFinite(audioBuffer.duration) && audioBuffer.duration > 0) {
+          return formatDetectedDuration(audioBuffer.duration);
+        }
+      } finally {
+        try {
+          await ctx.close();
+        } catch {}
+      }
+    }
+  } catch {
+    // Ignore decode errors
+  }
+
+  return '';
 }
 
 // Helper to extract duration from audio file metadata
@@ -145,14 +494,14 @@ export default function Teachings({
                 id: t.id || docSnap.id,
                 title: t.title || '',
                 series: t.series || t.category || 'Sunday Sermon',
-                preacher: t.preacher || t.speaker || 'Pastor Abiodun Adebayo',
+                preacher: normalizePreacherName(t.preacher || t.speaker),
                 date: t.date || '',
-                duration: t.duration || '45:00',
+                duration: t.duration || '',
                 description: t.description || 'No description provided.',
                 audioUrl: t.audioUrl || t.audio_url || '',
-                coverUrl: t.coverUrl || t.cover_url || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop',
+                coverUrl: resolveTeachingCoverUrl(t, 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop'),
                 downloadCount: t.downloadCount || t.download_count || 0,
-                size: t.size || '18.5 MB'
+                size: t.size || ''
               };
             });
             setCloudTeachings(mapped);
@@ -192,14 +541,14 @@ export default function Teachings({
           id: t.id,
           title: t.title || '',
           series: t.category === 'R.O.W.C' ? 'Reaching Our World Campmeeting' : (t.category || t.series || 'Sunday Sermon'),
-          preacher: t.speaker || t.preacher || 'Pastor Abiodun Adebayo',
+          preacher: normalizePreacherName(t.speaker || t.preacher),
           date: t.date || '',
-          duration: t.duration || '45:00',
+          duration: t.duration || '',
           description: t.description || 'No description provided.',
           audioUrl: t.audio_url || t.audioUrl || '',
-          coverUrl: t.cover_url || t.coverUrl || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop',
+          coverUrl: resolveTeachingCoverUrl(t, 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop'),
           downloadCount: t.download_count || t.downloadCount || 0,
-          size: t.size || '18.5 MB'
+          size: t.size || ''
         }));
         setCloudTeachings(mapped);
         setCurrentTrack(prev => prev ?? mapped[0] ?? null);
@@ -240,9 +589,150 @@ export default function Teachings({
     }
   }, [catalog, currentTrack]);
   
-  // Downloading Simulation States
+  // Auto-detected real file sizes and durations for ALL teachings
+  const [detectedSizes, setDetectedSizes] = useState<Record<string, string>>({});
+  const [detectedDurations, setDetectedDurations] = useState<Record<string, string>>({});
+  const isMountedRef = useRef<boolean>(true);
+  const inFlightSizeKeysRef = useRef<Set<string>>(new Set());
+  const inFlightDurationKeysRef = useRef<Set<string>>(new Set());
+  const resolvedSizeKeysRef = useRef<Set<string>>(new Set());
+  const resolvedDurationKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Automatically probe size and duration for ALL teachings from their actual audio files
+  // so stale, inaccurate, or placeholder values in the database are always overridden with real metadata.
+  // Uses in-flight / resolved sets + isMountedRef instead of effect-cleanup cancellation so React StrictMode
+  // double-mounts and catalog refreshes never abort or skip remaining files.
+  useEffect(() => {
+    if (catalog.length === 0) return;
+
+    const cache = readTeachingMetaCache();
+    const cachedSizesPatch: Record<string, string> = {};
+    const cachedDurationsPatch: Record<string, string> = {};
+    const sizeQueue: Array<{ id: string; url: string; key: string }> = [];
+    const durationQueue: Array<{ id: string; url: string; key: string }> = [];
+
+    for (const t of catalog) {
+      const url = normalizeAudioUrl((t as any).audio_url || t.audioUrl || '');
+      if (!url) continue;
+      const key = `${t.id}:${url}`;
+      const cached = cache[url];
+
+      if (cached?.size && !isPlaceholderSize(cached.size)) {
+        cachedSizesPatch[t.id] = cached.size;
+        resolvedSizeKeysRef.current.add(key);
+      } else if (!resolvedSizeKeysRef.current.has(key) && !inFlightSizeKeysRef.current.has(key)) {
+        inFlightSizeKeysRef.current.add(key);
+        sizeQueue.push({ id: t.id, url, key });
+      }
+
+      if (cached?.duration && !isPlaceholderDuration(cached.duration)) {
+        cachedDurationsPatch[t.id] = cached.duration;
+        resolvedDurationKeysRef.current.add(key);
+      } else if (!resolvedDurationKeysRef.current.has(key) && !inFlightDurationKeysRef.current.has(key)) {
+        inFlightDurationKeysRef.current.add(key);
+        durationQueue.push({ id: t.id, url, key });
+      }
+    }
+
+    if (Object.keys(cachedSizesPatch).length > 0) {
+      setDetectedSizes((prev) => ({ ...prev, ...cachedSizesPatch }));
+    }
+    if (Object.keys(cachedDurationsPatch).length > 0) {
+      setDetectedDurations((prev) => ({ ...prev, ...cachedDurationsPatch }));
+    }
+
+    // Keep combined concurrency <= 5 to stay under browser HTTP/1.1 6-connection-per-origin limit
+    if (sizeQueue.length > 0) {
+      (async () => {
+        const concurrency = 3;
+        for (let i = 0; i < sizeQueue.length; i += concurrency) {
+          const batch = sizeQueue.slice(i, i + concurrency);
+          await Promise.all(
+            batch.map(async ({ id, url, key }) => {
+              try {
+                const sizeResult = await probeRemoteFileSize(url);
+                if (sizeResult) {
+                  resolvedSizeKeysRef.current.add(key);
+                  writeTeachingMetaCache(url, { size: sizeResult });
+                  if (isMountedRef.current) {
+                    setDetectedSizes((prev) => (prev[id] === sizeResult ? prev : { ...prev, [id]: sizeResult }));
+                  }
+                }
+              } finally {
+                inFlightSizeKeysRef.current.delete(key);
+              }
+            })
+          );
+        }
+      })();
+    }
+
+    if (durationQueue.length > 0) {
+      (async () => {
+        const concurrency = 2;
+        for (let i = 0; i < durationQueue.length; i += concurrency) {
+          const batch = durationQueue.slice(i, i + concurrency);
+          await Promise.all(
+            batch.map(async ({ id, url, key }) => {
+              try {
+                const durationResult = await probeRemoteAudioDuration(url);
+                if (durationResult) {
+                  resolvedDurationKeysRef.current.add(key);
+                  writeTeachingMetaCache(url, { duration: durationResult });
+                  if (isMountedRef.current) {
+                    setDetectedDurations((prev) =>
+                      prev[id] === durationResult ? prev : { ...prev, [id]: durationResult }
+                    );
+                  }
+                }
+                // Pick up opportunistic size saved by blob fallback
+                const updatedCache = readTeachingMetaCache()[url];
+                if (updatedCache?.size && isMountedRef.current) {
+                  resolvedSizeKeysRef.current.add(key);
+                  setDetectedSizes((prev) =>
+                    prev[id] === updatedCache.size ? prev : { ...prev, [id]: updatedCache.size! }
+                  );
+                }
+              } finally {
+                inFlightDurationKeysRef.current.delete(key);
+              }
+            })
+          );
+        }
+      })();
+    }
+  }, [catalog]);
+
+  // Download States
   const [downloadProgress, setDownloadProgress] = useState<{ [id: string]: number }>({});
   const [isDownloading, setIsDownloading] = useState<{ [id: string]: boolean }>({});
+  const [downloadFeedback, setDownloadFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  const showDownloadFeedback = (type: 'success' | 'error', message: string) => {
+    setDownloadFeedback({ type, message });
+    if (feedbackTimerRef.current) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setDownloadFeedback(null);
+    }, 4500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   // Admin and Upload states
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
@@ -259,7 +749,7 @@ export default function Teachings({
   const [audioUrl, setAudioUrl] = useState('');
   const [uploadedStoragePath, setUploadedStoragePath] = useState('');
   const [selectedPresetCover, setSelectedPresetCover] = useState('https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop');
-  const [fileSize, setFileSize] = useState('18.5 MB');
+  const [fileSize, setFileSize] = useState('');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState('');
@@ -279,8 +769,7 @@ export default function Teachings({
     setUploadProgress(10);
     setUploadedFileName(file.name);
 
-    const sizeInMB = (file.size / (1024 * 1024)).toFixed(1);
-    setFileSize(`${sizeInMB} MB`);
+    setFileSize(formatFileSize(file.size));
 
     // Auto-detect duration from audio metadata
     try {
@@ -289,10 +778,10 @@ export default function Teachings({
         const formatted = formatDetectedDuration(durSecs);
         setDetectedDuration(formatted);
       } else {
-        setDetectedDuration('45:00');
+        setDetectedDuration('');
       }
     } catch {
-      setDetectedDuration('45:00');
+      setDetectedDuration('');
     }
 
     try {
@@ -394,26 +883,42 @@ export default function Teachings({
       finalDate = formatTeachingDate(teachingDate, 'Sunday Sermon');
     }
 
-    const finalDuration = detectedDuration || '45:00';
+    const finalDuration = detectedDuration.trim();
 
     try {
       // Insert teaching into Supabase teachings table
-      const { data: insertedTeaching, error: insertError } =
-        await supabase
+      const insertPayload: Record<string, any> = {
+        title: title.trim(),
+        speaker: preacher.trim(),
+        category: series.trim(),
+        duration: finalDuration,
+        date: finalDate,
+        audio_url: finalAudioUrl,
+        cover_url: selectedPresetCover,
+        description:
+          description.trim() || 'No description provided.'
+      };
+      if (fileSize) {
+        insertPayload.size = fileSize;
+      }
+
+      let insertRes = await supabase
+        .from('teachings')
+        .insert([insertPayload])
+        .select()
+        .single();
+
+      // Retry cleanly without size if the remote table doesn't yet have a size column
+      if (insertRes.error && insertPayload.size && String(insertRes.error.message || '').toLowerCase().includes('size')) {
+        const { size: _ignoredSize, ...payloadWithoutSize } = insertPayload;
+        insertRes = await supabase
           .from('teachings')
-          .insert([{
-            title: title.trim(),
-            speaker: preacher.trim(),
-            category: series.trim(),
-            duration: finalDuration,
-            date: finalDate,
-            audio_url: finalAudioUrl,
-            cover_url: selectedPresetCover,
-            description:
-              description.trim() || 'No description provided.'
-          }])
+          .insert([payloadWithoutSize])
           .select()
           .single();
+      }
+
+      const { data: insertedTeaching, error: insertError } = insertRes;
 
       if (insertError) {
         console.error('Database insert failure into teachings table:', insertError);
@@ -609,6 +1114,11 @@ export default function Teachings({
   };
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const currentTrackIdRef = useRef<string | null>(currentTrack?.id ?? null);
+
+  useEffect(() => {
+    currentTrackIdRef.current = currentTrack?.id ?? null;
+  }, [currentTrack?.id]);
 
   // Filter series names
   const seriesCategories: string[] = ['all', ...Array.from(new Set<string>(catalog.map(t => t.series || 'Sermon')))];
@@ -632,6 +1142,7 @@ export default function Teachings({
       setCurrentTrack(teaching);
       setIsPlaying(true);
       setCurrentTime(0);
+      setDuration(0);
     }
   };
 
@@ -644,7 +1155,21 @@ export default function Teachings({
     const audio = audioRef.current;
 
     const handleTimeUpdate = () => setCurrentTime(audio.currentTime);
-    const handleDurationChange = () => setDuration(audio.duration || 0);
+    const handleDurationChange = () => {
+      const nextDuration = audio.duration;
+      if (!Number.isFinite(nextDuration) || nextDuration <= 0) return;
+      setDuration(nextDuration);
+      const trackId = currentTrackIdRef.current;
+      if (trackId) {
+        const formatted = formatDetectedDuration(nextDuration);
+        if (audio.currentSrc || audio.src) {
+          writeTeachingMetaCache(audio.currentSrc || audio.src, { duration: formatted });
+        }
+        setDetectedDurations((prev) =>
+          prev[trackId] === formatted ? prev : { ...prev, [trackId]: formatted }
+        );
+      }
+    };
     const handleEnded = () => {
       if (isRepeating && audioRef.current) {
         audioRef.current.currentTime = 0;
@@ -656,12 +1181,14 @@ export default function Teachings({
     };
 
     audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('loadedmetadata', handleDurationChange);
     audio.addEventListener('durationchange', handleDurationChange);
     audio.addEventListener('ended', handleEnded);
 
     return () => {
       audio.pause();
       audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('loadedmetadata', handleDurationChange);
       audio.removeEventListener('durationchange', handleDurationChange);
       audio.removeEventListener('ended', handleEnded);
     };
@@ -673,7 +1200,7 @@ export default function Teachings({
     if (!audio || !currentTrack) return;
 
     const wasPlaying = isPlaying;
-    audio.src = currentTrack.audioUrl;
+    audio.src = normalizeAudioUrl((currentTrack as any).audio_url || currentTrack.audioUrl || '');
     audio.load();
 
     if (wasPlaying) {
@@ -700,100 +1227,204 @@ export default function Teachings({
     }
   }, [volume, isMuted]);
 
+  // Save a Blob to disk with a safe revocation window for large sermon files
+  const saveBlobToDisk = (blob: Blob, filename: string) => {
+    const downloadUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = downloadUrl;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    window.setTimeout(() => {
+      URL.revokeObjectURL(downloadUrl);
+    }, 30000);
+  };
+
+  // Extract a clean audio extension from a URL without query/hash parameters
+  const getAudioExtension = (rawUrl: string): string => {
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const lastSegment = parsed.pathname.split('/').pop() || '';
+      const dotIndex = lastSegment.lastIndexOf('.');
+      if (dotIndex !== -1) {
+        const ext = lastSegment.slice(dotIndex + 1).toLowerCase();
+        if (/^[a-z0-9]{2,5}$/.test(ext)) {
+          return ext;
+        }
+      }
+    } catch {
+      const clean = rawUrl.split('?')[0].split('#')[0];
+      const ext = clean.split('.').pop()?.toLowerCase() || '';
+      if (/^[a-z0-9]{2,5}$/.test(ext)) {
+        return ext;
+      }
+    }
+    return 'mp3';
+  };
+
+  // Sanitize a teaching title into a cross-platform safe filename
+  const getSafeAudioFilename = (rawTitle: string, rawUrl: string): string => {
+    const ext = getAudioExtension(rawUrl);
+    const base = (rawTitle || 'sermon')
+      .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'sermon';
+    return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`;
+  };
+
   // Download handler
   const triggerDownload = async (teaching: Teaching) => {
     if (isDownloading[teaching.id]) return;
 
+    const rawAudioUrl = ((teaching as any).audio_url || teaching.audioUrl || '').trim();
+    if (!rawAudioUrl) {
+      showDownloadFeedback('error', 'No audio file is attached to this teaching yet.');
+      return;
+    }
+
+    const filename = getSafeAudioFilename(teaching.title, rawAudioUrl);
     setIsDownloading(prev => ({ ...prev, [teaching.id]: true }));
-    if (onDownloadSuccess) onDownloadSuccess(teaching);
+    setDownloadProgress(prev => ({ ...prev, [teaching.id]: 0 }));
+
+    let succeeded = false;
+    let fileMissing = false;
 
     try {
-      const song = {
-        ...teaching,
-        audio_url: (teaching as any).audio_url || teaching.audioUrl || ""
-      };
+      // Method 1: Stream directly via fetch so we get accurate progress & handle encoded URLs
+      try {
+        const response = await fetch(rawAudioUrl, { mode: 'cors' });
+        if (!response.ok) {
+          if (response.status === 404 || response.status === 410) {
+            fileMissing = true;
+          }
+          throw new Error(`HTTP ${response.status}`);
+        }
 
-      // Extract the file path from the Supabase public URL
-      let marker = "/storage/v1/object/public/sermons/";
-      let bucket = "sermons";
+        const contentLengthHeader = response.headers.get('content-length');
+        const totalBytes = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
+        const mimeType = response.headers.get('content-type') || 'audio/mpeg';
 
-      if (!song.audio_url.includes(marker) && song.audio_url.includes("/storage/v1/object/public/Teachings/")) {
-        marker = "/storage/v1/object/public/Teachings/";
-        bucket = "Teachings";
+        if (response.body && totalBytes > 0) {
+          const reader = response.body.getReader();
+          const chunks: BlobPart[] = [];
+          let receivedBytes = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              receivedBytes += value.length;
+              const pct = Math.min(99, Math.round((receivedBytes / totalBytes) * 100));
+              setDownloadProgress(prev => ({ ...prev, [teaching.id]: pct }));
+            }
+          }
+
+          const detected = formatFileSize(receivedBytes || totalBytes);
+          if (detected) {
+            writeTeachingMetaCache(rawAudioUrl, { size: detected });
+            setDetectedSizes((prev) => ({ ...prev, [teaching.id]: detected }));
+          }
+          setDownloadProgress(prev => ({ ...prev, [teaching.id]: 100 }));
+          saveBlobToDisk(new Blob(chunks, { type: mimeType }), filename);
+        } else {
+          const blob = await response.blob();
+          const detected = formatFileSize(blob.size);
+          if (detected) {
+            writeTeachingMetaCache(rawAudioUrl, { size: detected });
+            setDetectedSizes((prev) => ({ ...prev, [teaching.id]: detected }));
+          }
+          setDownloadProgress(prev => ({ ...prev, [teaching.id]: 100 }));
+          saveBlobToDisk(blob, filename);
+        }
+
+        succeeded = true;
+      } catch (fetchErr) {
+        console.warn('Direct fetch download failed, trying Supabase storage fallback:', fetchErr);
       }
 
-      if (supabase && song.audio_url.includes(marker)) {
-        const filePath = song.audio_url.split(marker)[1];
-
-        // Download the actual file from Supabase Storage
-        const { data, error } = await supabase.storage
-          .from(bucket)
-          .download(filePath);
-
-        if (error) {
-          throw error;
-        }
-
-        // Get the file extension
-        const extension =
-          filePath.split(".").pop()?.split("?")[0] || "mp3";
-
-        // Create a browser download
-        const downloadUrl = URL.createObjectURL(data);
-
-        const link = document.createElement("a");
-        link.href = downloadUrl;
-        link.download = `${song.title}.${extension}`;
-
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-
-        // Clean up after the browser starts the download
-        setTimeout(() => {
-          URL.revokeObjectURL(downloadUrl);
-        }, 1000);
-      } else {
-        if (!song.audio_url) {
-          throw new Error("Audio URL is not available");
-        }
+      // Method 2: Supabase Storage SDK fallback with decoded, query-stripped object path
+      const storageMatch = rawAudioUrl.match(/\/storage\/v1\/object\/(?:public|sign)\/([^/]+)\/(.+)/);
+      if (!succeeded && storageMatch && isSupabaseConfigured && supabase) {
         try {
-          const response = await fetch(song.audio_url);
-          if (!response.ok) {
-            throw new Error("Failed to download audio");
+          const bucket = decodeURIComponent(storageMatch[1]);
+          const encodedPath = storageMatch[2].split('?')[0].split('#')[0];
+          const filePath = decodeURIComponent(encodedPath);
+
+          const { data, error } = await supabase.storage
+            .from(bucket)
+            .download(filePath);
+
+          if (error || !data) {
+            throw error || new Error('Empty file returned from storage.');
           }
-          const blob = await response.blob();
-          const urlWithoutQuery = song.audio_url.split("?")[0];
-          const extension = urlWithoutQuery.split(".").pop() || "mp3";
-          const downloadUrl = URL.createObjectURL(blob);
 
-          const link = document.createElement("a");
-          link.href = downloadUrl;
-          link.download = `${song.title}.${extension}`;
+          const detected = formatFileSize(data.size);
+          if (detected) {
+            writeTeachingMetaCache(rawAudioUrl, { size: detected });
+            setDetectedSizes((prev) => ({ ...prev, [teaching.id]: detected }));
+          }
 
+          fileMissing = false;
+          setDownloadProgress(prev => ({ ...prev, [teaching.id]: 100 }));
+          saveBlobToDisk(data, filename);
+          succeeded = true;
+        } catch (storageErr) {
+          console.warn('Supabase storage SDK download failed, trying attachment URL fallback:', storageErr);
+        }
+      }
+
+      // Method 3: Native attachment download link (Supabase serves Content-Disposition: attachment via ?download=)
+      if (!succeeded && !fileMissing) {
+        try {
+          let fallbackUrl = rawAudioUrl;
+          if (rawAudioUrl.includes('/storage/v1/object/public/')) {
+            const urlObj = new URL(rawAudioUrl);
+            urlObj.searchParams.set('download', filename);
+            fallbackUrl = urlObj.toString();
+          }
+
+          const link = document.createElement('a');
+          link.href = fallbackUrl;
+          link.download = filename;
+          link.rel = 'noopener noreferrer';
+          link.style.display = 'none';
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
 
-          setTimeout(() => {
-            URL.revokeObjectURL(downloadUrl);
-          }, 1000);
-        } catch {
-          window.open(song.audio_url, '_blank');
+          setDownloadProgress(prev => ({ ...prev, [teaching.id]: 100 }));
+          succeeded = true;
+        } catch (linkErr) {
+          console.error('Native download link fallback failed:', linkErr);
         }
       }
-    } catch (error: any) {
-      console.warn("Download fallback initiated:", error);
+
+      if (succeeded) {
+        if (onDownloadSuccess) onDownloadSuccess(teaching);
+        showDownloadFeedback('success', `Downloading "${teaching.title}"`);
+      } else if (fileMissing) {
+        showDownloadFeedback('error', 'Audio file could not be found. It may have been moved or removed.');
+      } else {
+        showDownloadFeedback('error', 'Could not download this teaching right now. Please try again shortly.');
+      }
+    } catch (error) {
+      console.error('Teaching download failed:', error);
+      showDownloadFeedback('error', 'Could not download this teaching right now. Please try again shortly.');
     } finally {
       setIsDownloading(prev => ({ ...prev, [teaching.id]: false }));
+      window.setTimeout(() => {
+        setDownloadProgress(prev => {
+          const next = { ...prev };
+          delete next[teaching.id];
+          return next;
+        });
+      }, 1500);
     }
-  };
-
-  const formatTime = (timeInSecs: number) => {
-    if (isNaN(timeInSecs)) return '0:00';
-    const mins = Math.floor(timeInSecs / 60);
-    const secs = Math.floor(timeInSecs % 60);
-    return `${mins}:${String(secs).padStart(2, '0')}`;
   };
 
   const handleSeek = (e: ChangeEvent<HTMLInputElement>) => {
@@ -964,27 +1595,40 @@ export default function Teachings({
                   >
                     <div className="flex gap-4 items-center w-full sm:w-auto min-w-0">
                       {/* Cover Thumbnail */}
-                      <div className="relative w-16 h-16 rounded-xl overflow-hidden shrink-0 bg-[#000000] flex items-center justify-center border border-[#262626]">
-                        <img
-                          src={teaching.coverUrl}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className={`w-full h-full object-cover transition-transform ${isCurrent && isPlaying ? 'scale-105 duration-[3000ms] ease-linear rotate-12' : ''}`}
-                        />
+                      {(() => {
+                        const isConferenceFlyer = isEdificeConference2026Teaching(teaching);
+                        const thumbSrc = resolveTeachingCoverUrl(
+                          teaching,
+                          'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=400&auto=format&fit=crop'
+                        );
+                        return (
+                          <div className={`relative w-16 h-16 rounded-xl overflow-hidden shrink-0 flex items-center justify-center border border-[#262626] ${isConferenceFlyer ? 'bg-[#F7F4EB]' : 'bg-[#000000]'}`}>
+                            <img
+                              src={thumbSrc}
+                              alt={isConferenceFlyer ? 'Edifice Conference 2026 flyer' : teaching.title}
+                              referrerPolicy="no-referrer"
+                              className={`w-full h-full ${
+                                isConferenceFlyer
+                                  ? 'object-contain'
+                                  : `object-cover transition-transform ${isCurrent && isPlaying ? 'scale-105 duration-[3000ms] ease-linear rotate-12' : ''}`
+                              }`}
+                            />
                         
-                        {/* Play overlay */}
-                        <button
-                          onClick={() => handlePlayPause(teaching)}
-                          className="absolute inset-0 bg-black/60 flex items-center justify-center hover:bg-black/40 transition-colors cursor-pointer"
-                          id={`btn-play-sermon-${teaching.id}`}
-                        >
-                          {isCurrent && isPlaying ? (
-                            <Pause className="h-6 w-6 text-[#fca311] fill-[#fca311]" />
-                          ) : (
-                            <Play className="h-6 w-6 text-[#fca311] fill-[#fca311]" />
-                          )}
-                        </button>
-                      </div>
+                            {/* Play overlay */}
+                            <button
+                              onClick={() => handlePlayPause(teaching)}
+                              className="absolute inset-0 bg-black/50 flex items-center justify-center hover:bg-black/35 transition-colors cursor-pointer"
+                              id={`btn-play-sermon-${teaching.id}`}
+                            >
+                              {isCurrent && isPlaying ? (
+                                <Pause className="h-6 w-6 text-[#fca311] fill-[#fca311]" />
+                              ) : (
+                                <Play className="h-6 w-6 text-[#fca311] fill-[#fca311]" />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       {/* Metadata */}
                       <div className="min-w-0 flex-1">
@@ -1000,17 +1644,29 @@ export default function Teachings({
                             <User className="h-3 w-3 shrink-0 text-[#737373]" />
                             {teaching.preacher}
                           </span>
-                          <span className="flex items-center gap-1">
-                            <Clock className="h-3 w-3 shrink-0 text-[#737373]" />
-                            {teaching.duration}
-                          </span>
-                          {teaching.date && (
-                            <span className="flex items-center gap-1">
-                              <Calendar className="h-3 w-3 shrink-0 text-[#737373]" />
-                              {formatTeachingDate(teaching.date, teaching.series)}
-                            </span>
-                          )}
-                          <span className="text-[#737373] font-mono text-[9px]">{teaching.size}</span>
+                          {(() => {
+                            const displayDuration = detectedDurations[teaching.id] || (!isPlaceholderDuration(teaching.duration) ? teaching.duration : '');
+                            const displaySize = detectedSizes[teaching.id] || (!isPlaceholderSize(teaching.size) ? teaching.size : '');
+                            return (
+                              <>
+                                {displayDuration && (
+                                  <span className="flex items-center gap-1">
+                                    <Clock className="h-3 w-3 shrink-0 text-[#737373]" />
+                                    {displayDuration}
+                                  </span>
+                                )}
+                                {teaching.date && (
+                                  <span className="flex items-center gap-1">
+                                    <Calendar className="h-3 w-3 shrink-0 text-[#737373]" />
+                                    {formatTeachingDate(teaching.date, teaching.series)}
+                                  </span>
+                                )}
+                                {displaySize && (
+                                  <span className="text-[#737373] font-mono text-[9px]">{displaySize}</span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -1022,23 +1678,24 @@ export default function Teachings({
                           onClick={() => triggerDownload(teaching)}
                           disabled={downloading}
                           className={`px-4 py-2.5 rounded-xl text-xs font-semibold tracking-wider transition-all flex items-center gap-1.5 w-full sm:w-auto justify-center cursor-pointer
-                            ${isDownloaded 
-                              ? 'bg-[#fca311]/15 text-[#fca311] border border-[#fca311]/40 font-bold' 
-                              : downloading 
-                                ? 'bg-[#141414] text-[#737373] border border-[#262626] pointer-events-none' 
+                            ${downloading
+                              ? 'bg-[#141414] text-[#fca311] border border-[#fca311]/40 pointer-events-none'
+                              : isDownloaded
+                                ? 'bg-[#fca311]/15 text-[#fca311] border border-[#fca311]/40 font-bold'
                                 : 'bg-[#141414] border border-[#fca311]/30 hover:border-[#fca311] hover:bg-[#fca311] text-[#fca311] hover:text-[#000000]'
                             }`}
                           id={`btn-download-sermon-${teaching.id}`}
                         >
-                          {isDownloaded ? (
+                          {downloading ? (
+                            <span className="flex items-center gap-1.5 font-mono text-[10px]">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#fca311]" />
+                              {progress > 0 ? `Downloading ${progress}%` : 'Downloading...'}
+                            </span>
+                          ) : isDownloaded ? (
                             <>
                               <Check className="h-3.5 w-3.5 text-[#fca311]" />
                               <span>Saved</span>
                             </>
-                          ) : downloading ? (
-                            <span className="flex items-center gap-1 font-mono text-[10px]">
-                              Downloading {progress}%
-                            </span>
                           ) : (
                             <>
                               <Download className="h-3.5 w-3.5 text-current" />
@@ -1075,17 +1732,23 @@ export default function Teachings({
               {currentTrack ? (
                 <>
                   {/* ARTWORK */}
-                  <div className="aspect-square max-w-[260px] sm:max-w-sm mx-auto rounded-2xl overflow-hidden border border-[#332C24] bg-[#0c0a09] shadow-lg">
-                    <img
-                      src={
-                        currentTrack.coverUrl ||
-                        'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=600&auto=format&fit=crop'
-                      }
-                      alt={currentTrack.title}
-                      className="w-full h-full object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
+                  {(() => {
+                    const isConferenceFlyer = isEdificeConference2026Teaching(currentTrack);
+                    const playerCoverSrc = isConferenceFlyer
+                      ? EDIFICE_CONFERENCE_2026_IMAGE
+                      : (currentTrack.coverUrl ||
+                        'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?q=80&w=600&auto=format&fit=crop');
+                    return (
+                      <div className={`aspect-square max-w-[260px] sm:max-w-sm mx-auto rounded-2xl overflow-hidden border border-[#332C24] shadow-lg ${isConferenceFlyer ? 'bg-[#F7F4EB]' : 'bg-[#0c0a09]'}`}>
+                        <img
+                          src={playerCoverSrc}
+                          alt={isConferenceFlyer ? 'Edifice Conference 2026 flyer' : currentTrack.title}
+                          className={`w-full h-full ${isConferenceFlyer ? 'object-contain' : 'object-cover'}`}
+                          referrerPolicy="no-referrer"
+                        />
+                      </div>
+                    );
+                  })()}
 
                   {/* INFO */}
                   <div className="text-center mt-5 sm:mt-6 px-2 min-w-0">
@@ -1105,16 +1768,20 @@ export default function Teachings({
                     <input
                       type="range"
                       min={0}
-                      max={duration || 100}
+                      max={Number.isFinite(duration) && duration > 0 ? duration : 100}
                       step={0.1}
-                      value={Math.min(currentTime, duration || 100)}
+                      value={Math.min(currentTime, Number.isFinite(duration) && duration > 0 ? duration : 100)}
                       onChange={handleSeek}
                       className="w-full max-w-full accent-[#fca311] cursor-pointer"
                       id="player-scrubber"
                     />
                     <div className="flex justify-between text-[11px] font-mono text-[#8A7463] mt-1">
-                      <span>{formatTime(currentTime)}</span>
-                      <span>{duration ? formatTime(duration) : currentTrack.duration}</span>
+                      <span>{formatDetectedDuration(currentTime)}</span>
+                      <span>
+                        {Number.isFinite(duration) && duration > 0
+                          ? formatDetectedDuration(duration)
+                          : (detectedDurations[currentTrack.id] || (!isPlaceholderDuration(currentTrack.duration) ? currentTrack.duration : '--:--'))}
+                      </span>
                     </div>
                   </div>
 
@@ -1219,12 +1886,16 @@ export default function Teachings({
                       {isDownloading[currentTrack.id] ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Downloading {downloadProgress[currentTrack.id] || 0}%</span>
+                          <span>
+                            {downloadProgress[currentTrack.id] > 0
+                              ? `Downloading ${downloadProgress[currentTrack.id]}%`
+                              : 'Downloading...'}
+                          </span>
                         </>
                       ) : userDownloads.some((dl) => dl.id === currentTrack.id) ? (
                         <>
                           <Check className="w-4 h-4 text-black" />
-                          <span>Saved to Library</span>
+                          <span>Download Again</span>
                         </>
                       ) : (
                         <>
@@ -1483,6 +2154,30 @@ export default function Teachings({
                 </form>
               </motion.div>
             </div>
+          )}
+        </AnimatePresence>
+
+        {/* Download Feedback Toast */}
+        <AnimatePresence>
+          {downloadFeedback && (
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 16 }}
+              className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl border shadow-2xl text-xs font-semibold flex items-center gap-2 max-w-[90vw] ${
+                downloadFeedback.type === 'error'
+                  ? 'bg-red-950/95 border-red-500/50 text-red-200'
+                  : 'bg-[#1A1714]/95 border-[#fca311]/50 text-[#F9F6F0]'
+              }`}
+              role="status"
+            >
+              {downloadFeedback.type === 'error' ? (
+                <ShieldAlert className="h-4 w-4 text-red-400 shrink-0" />
+              ) : (
+                <CheckCircle className="h-4 w-4 text-[#fca311] shrink-0" />
+              )}
+              <span className="truncate">{downloadFeedback.message}</span>
+            </motion.div>
           )}
         </AnimatePresence>
       </div>
